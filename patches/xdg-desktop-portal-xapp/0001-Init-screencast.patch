@@ -1,0 +1,3044 @@
+From f63e51867a79f27867e308a2e682fde4c9b37e50 Mon Sep 17 00:00:00 2001
+From: IrishBruse <econn50@outlook.com>
+Date: Sun, 11 Oct 2026 00:18:05 +0100
+Subject: [PATCH 1/5] Init screencast
+
+---
+ data/org.Cinnamon.xml                      |    5 +
+ data/org.cinnamon.Muffin.DisplayConfig.xml |  468 +++++++++
+ data/org.cinnamon.Muffin.ScreenCast.xml    |  149 +++
+ src/meson.build                            |    8 +
+ src/screencast/muffinscreencast.c          |  652 +++++++++++++
+ src/screencast/muffinscreencast.h          |   47 +
+ src/screencast/screencast.c                | 1019 ++++++++++++++++++++
+ src/screencast/screencast.h                |   75 ++
+ src/screencast/screencastdialog.c          |  423 ++++++++
+ src/screencast/screencastdialog.h          |   47 +
+ src/xdg-desktop-portal-xapp.c              |    7 +
+ 12 files changed, 2901 insertions(+), 1 deletion(-)
+ create mode 100644 data/org.cinnamon.Muffin.DisplayConfig.xml
+ create mode 100644 data/org.cinnamon.Muffin.ScreenCast.xml
+ create mode 100644 src/screencast/muffinscreencast.c
+ create mode 100644 src/screencast/muffinscreencast.h
+ create mode 100644 src/screencast/screencast.c
+ create mode 100644 src/screencast/screencast.h
+ create mode 100644 src/screencast/screencastdialog.c
+ create mode 100644 src/screencast/screencastdialog.h
+
+diff --git a/data/org.Cinnamon.xml b/data/org.Cinnamon.xml
+index f6f7dfd..ac51ab3 100644
+--- a/data/org.Cinnamon.xml
++++ b/data/org.Cinnamon.xml
+@@ -1,5 +1,10 @@
+ <node name='/org/Cinnamon'>
+   <interface name='org.Cinnamon'>
++    <method name="Eval">
++      <arg type="s" direction="in" name="script"/>
++      <arg type="b" direction="out" name="success"/>
++      <arg type="s" direction="out" name="result"/>
++    </method>
+     <property name="AnimationsEnabled" type="b" access="read">
+       <doc:doc>
+         <doc:description>
+diff --git a/data/org.cinnamon.Muffin.DisplayConfig.xml b/data/org.cinnamon.Muffin.DisplayConfig.xml
+new file mode 100644
+index 0000000..17cc97a
+--- /dev/null
++++ b/data/org.cinnamon.Muffin.DisplayConfig.xml
+@@ -0,0 +1,468 @@
++<!DOCTYPE node PUBLIC
++'-//freedesktop//DTD D-BUS Object Introspection 1.0//EN'
++'http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd'>
++<node>
++  <!--
++      org.cinnamon.Muffin.DisplayConfig:
++      @short_description: display configuration interface
++
++      This interface is used by muffin and gnome-settings-daemon
++      to apply multiple monitor configuration.
++  -->
++
++  <interface name="org.cinnamon.Muffin.DisplayConfig">
++
++    <!--
++        GetResources:
++	@serial: configuration serial
++	@crtcs: available CRTCs
++	@outputs: available outputs
++	@modes: available modes
++	@max_screen_width:
++	@max_screen_height:
++
++        Retrieves the current layout of the hardware.
++
++        @serial is an unique identifier representing the current state
++        of the screen. It must be passed back to ApplyConfiguration()
++	and will be increased for every configuration change (so that
++	muffin can detect that the new configuration is based on old
++	state).
++
++	A CRTC (CRT controller) is a logical monitor, ie a portion
++	of the compositor coordinate space. It might correspond
++	to multiple monitors, when in clone mode, but not that
++	it is possible to implement clone mode also by setting different
++	CRTCs to the same coordinates.
++
++	The number of CRTCs represent the maximum number of monitors
++	that can be set to expand and it is a HW constraint; if more
++	monitors are connected,	then necessarily some will clone. This
++	is complementary to the concept of the encoder (not exposed in
++	the API), which groups outputs that necessarily will show the
++	same image (again a HW constraint).
++
++	A CRTC is represented by a DBus structure with the following
++	layout:
++	* u ID: the ID in the API of this CRTC
++	* x winsys_id: the low-level ID of this CRTC (which might
++	               be a XID, a KMS handle or something entirely
++		       different)
++	* i x, y, width, height: the geometry of this CRTC
++	                         (might be invalid if the CRTC is not in
++				 use)
++	* i current_mode: the current mode of the CRTC, or -1 if this
++	                  CRTC is not used
++			  Note: the size of the mode will always correspond
++			  to the width and height of the CRTC
++	* u current_transform: the current transform (espressed according
++	                       to the wayland protocol)
++	* au transforms: all possible transforms
++	* a{sv} properties: other high-level properties that affect this
++	                    CRTC; they are not necessarily reflected in
++			    the hardware.
++			    No property is specified in this version of the API.
++
++        Note: all geometry information refers to the untransformed
++	display.
++
++	An output represents a physical screen, connected somewhere to
++	the computer. Floating connectors are not exposed in the API.
++	An output is a DBus struct with the following fields:
++	* u ID: the ID in the API
++	* x winsys_id: the low-level ID of this output (XID or KMS handle)
++	* i current_crtc: the CRTC that is currently driving this output,
++	                  or -1 if the output is disabled
++	* au possible_crtcs: all CRTCs that can control this output
++	* s name: the name of the connector to which the output is attached
++	          (like VGA1 or HDMI)
++	* au modes: valid modes for this output
++	* au clones: valid clones for this output, ie other outputs that
++	             can be assigned the same CRTC as this one; if you
++	             want to mirror two outputs that don't have each other
++	             in the clone list, you must configure two different
++	             CRTCs for the same geometry
++	* a{sv} properties: other high-level properties that affect this
++	                    output; they are not necessarily reflected in
++			    the hardware.
++			    Known properties:
++                            - "vendor" (s): (readonly) the human readable name
++                                            of the manufacturer
++                            - "product" (s): (readonly) the human readable name
++                                             of the display model
++                            - "serial" (s): (readonly) the serial number of this
++                                            particular hardware part
++			    - "display-name" (s): (readonly) a human readable name
++			                          of this output, to be shown in the UI
++	                    - "backlight" (i): (readonly, use the specific interface)
++                                               the backlight value as a percentage
++                                               (-1 if not supported)
++			    - "primary" (b): whether this output is primary
++			                     or not
++			    - "presentation" (b): whether this output is
++			                          for presentation only
++			    Note: properties might be ignored if not consistenly
++			    applied to all outputs in the same clone group. In
++			    general, it's expected that presentation or primary
++			    outputs will not be cloned.
++
++        A mode represents a set of parameters that are applied to
++	each output, such as resolution and refresh rate. It is a separate
++	object so that it can be referenced by CRTCs and outputs.
++	Multiple outputs in the same CRTCs must all have the same mode.
++	A mode is exposed as:
++	* u ID: the ID in the API
++	* x winsys_id: the low-level ID of this mode
++	* u width, height: the resolution
++	* d frequency: refresh rate
++        * u flags: mode flags as defined in xf86drmMode.h and randr.h
++
++        Output and modes are read-only objects (except for output properties),
++	they can change only in accordance to HW changes (such as hotplugging
++	a monitor), while CRTCs can be changed with ApplyConfiguration().
++
++        XXX: actually, if you insist enough, you can add new modes
++	through xrandr command line or the KMS API, overriding what the
++	kernel driver and the EDID say.
++	Usually, it only matters with old cards with broken drivers, or
++	old monitors with broken EDIDs, but it happens more often with
++	projectors (if for example the kernel driver doesn't add the
++	640x480 - 800x600 - 1024x768 default modes). Probably something
++	that we need to handle in muffin anyway.
++    -->
++    <method name="GetResources">
++      <arg name="serial" direction="out" type="u" />
++      <arg name="crtcs" direction="out" type="a(uxiiiiiuaua{sv})" />
++      <arg name="outputs" direction="out" type="a(uxiausauaua{sv})" />
++      <arg name="modes" direction="out" type="a(uxuudu)" />
++      <arg name="max_screen_width" direction="out" type="i" />
++      <arg name="max_screen_height" direction="out" type="i" />
++    </method>
++
++    <!--
++        ApplyConfiguration:
++	@serial: configuration serial
++	@persistent: whether this configuration should be saved on disk
++	@crtcs: new data for CRTCs
++	@outputs: new data for outputs
++
++	Applies the requested configuration changes.
++
++	@serial must match the serial from the last GetResources() call,
++	or org.freedesktop.DBus.AccessDenied will be generated.
++
++	If @persistent is true, muffin will attempt to replicate this
++	configuration the next time this HW layout appears.
++
++	@crtcs represents the new logical configuration, as a list
++	of structures containing:
++	- u ID: the API ID from the corresponding GetResources() call
++	- i new_mode: the API ID of the new mode to configure the CRTC
++	              with, or -1 if the CRTC should be disabled
++        - i x, y: the new coordinates of the top left corner
++	          the geometry will be completed with the size information
++		  from @new_mode
++        - u transform: the desired transform
++	- au outputs: the API ID of outputs that should be assigned to
++	              this CRTC
++        - a{sv} properties: properties whose value should be changed
++
++	Note: CRTCs not referenced in the array will be	disabled.
++
++	@outputs represent the output property changes as:
++	- u ID: the API ID of the output to change
++	- a{sv} properties: properties whose value should be changed
++
++	Note: both for CRTCs and outputs, properties not included in
++	the dictionary will not be changed.
++
++	Note: unrecognized properties will have no effect, but if the
++	configuration change succeeds the property will be reported
++	by the next GetResources() call, and if @persistent is true,
++	it will also be saved to disk.
++
++	If the configuration is invalid according to the previous
++	GetResources() call, for example because a CRTC references
++	an output it cannot drive, or not all outputs support the
++	chosen mode, the error org.freedesktop.DBus.InvalidArgs will
++	be generated.
++
++	If the configuration cannot be applied for any other reason
++	(eg. the screen size would exceed texture limits), the error
++	org.freedesktop.DBus.Error.LimitsExceeded will be generated.
++    -->
++    <method name="ApplyConfiguration">
++      <arg name="serial" direction="in" type="u" />
++      <arg name="persistent" direction="in" type="b" />
++      <arg name="crtcs" direction="in" type="a(uiiiuaua{sv})" />
++      <arg name="outputs" direction="in" type="a(ua{sv})" />
++    </method>
++
++    <!--
++        ChangeBacklight:
++	@serial: configuration serial
++	@output: the API id of the output
++	@value: the new backlight value
++
++	Changes the backlight of @output to @value, which is
++	expressed as a percentage and rounded to the HW limits.
++
++        Returns the new value after rounding.
++    -->
++    <method name="ChangeBacklight">
++      <arg name="serial" direction="in" type="u" />
++      <arg name="output" direction="in" type="u" />
++      <arg name="value" direction="in" type="i" />
++      <arg name="new_value" direction="out" type="i" />
++    </method>
++
++    <!--
++        GetCrtcGamma:
++	@serial: configuration serial
++	@crtc: API id of the crtc
++	@red: red gamma ramp
++	@green: green gamma ramp
++	@blue: blue gamma ramp
++
++	Requests the current gamma ramps of @crtc.
++    -->
++    <method name="GetCrtcGamma">
++      <arg name="serial" direction="in" type="u" />
++      <arg name="crtc" direction="in" type="u" />
++      <arg name="red" direction="out" type="aq" />
++      <arg name="green" direction="out" type="aq" />
++      <arg name="blue" direction="out" type="aq" />
++    </method>
++
++    <!--
++        SetCrtcGamma:
++	@serial: configuration serial
++	@crtc: API id of the crtc
++	@red: red gamma ramp
++	@green: green gamma ramp
++	@blue: blue gamma ramp
++
++	Changes the gamma ramps of @crtc.
++    -->
++    <method name="SetCrtcGamma">
++      <arg name="serial" direction="in" type="u" />
++      <arg name="crtc" direction="in" type="u" />
++      <arg name="red" direction="in" type="aq" />
++      <arg name="green" direction="in" type="aq" />
++      <arg name="blue" direction="in" type="aq" />
++    </method>
++
++    <!--
++        PowerSaveMode:
++
++	Contains the current power saving mode for the screen, and
++	allows changing it.
++
++        Possible values:
++	- 0: on
++	- 1: standby
++	- 2: suspend
++	- 3: off
++	- -1: unknown (unsupported)
++
++        A client should not attempt to change the powersave mode
++	from -1 (unknown) to any other value, and viceversa.
++	Note that the actual effects of the different values
++	depend on the hardware and the kernel driver in use, and
++	it's perfectly possible that all values different than on
++	have the same effect.
++	Also, setting the PowerSaveMode to 3 (off) may or may
++	not have the same effect as disabling all outputs by
++	setting no CRTC on them with ApplyConfiguration(), and
++	may or may not cause a configuration change.
++
++        Also note that this property might become out of date
++	if changed through different means (for example using the
++	XRandR interface directly).
++    -->
++    <property name="PowerSaveMode" type="i" access="readwrite" />
++
++    <!--
++        MonitorsChanged:
++
++	The signal is emitted every time the screen configuration
++	changes.
++	The client should then call GetResources() to read the new layout.
++    -->
++    <signal name="MonitorsChanged" />
++
++    <!--
++	GetCurrentState:
++	@serial: configuration serial
++	@monitors: available monitors
++	@logical_monitors: current logical monitor configuration
++	@properties: display configuration properties
++
++	@monitors represent connected physical monitors
++
++	* s connector: connector name (e.g. HDMI-1, DP-1, etc)
++	* s vendor: vendor name
++	* s product: product name
++	* s serial: product serial
++	* a(siiddada{sv}) modes: available modes
++	    * s id: mode ID
++	    * i width: width in physical pixels
++	    * i height: height in physical pixels
++	    * d refresh rate: refresh rate
++	    * d preferred scale: scale preferred as per calculations
++	    * ad supported scales: scales supported by this mode
++	    * a{sv} properties: optional properties, including:
++	       - "is-current" (b): the mode is currently active mode
++	       - "is-preferred" (b): the mode is the preferred mode
++	       - "is-interlaced" (b): the mode is an interlaced mode
++	* a{sv} properties: optional properties, including:
++	    - "width-mm" (i): physical width of monitor in millimeters
++	    - "height-mm" (i): physical height of monitor in millimeters
++	    - "is-underscanning" (b): whether underscanning is enabled
++				      (absence of this means underscanning
++				      not being supported)
++	    - "max-screen-size" (ii): the maximum size a screen may have
++				      (absence of this means unlimited screen
++				      size)
++	    - "is-builtin" (b): whether the monitor is built in, e.g. a
++				laptop panel (absence of this means it is
++				not built in)
++	    - "display-name" (s): a human readable display name of the monitor
++
++        Possible mode flags:
++	  1 : preferred mode
++	  2 : current mode
++
++
++	@logical_monitors represent current logical monitor configuration
++
++	* i x: x position
++	* i y: y position
++	* d scale: scale
++	* u transform: transform (see below)
++	* b primary: true if this is the primary logical monitor
++	* a(sss) monitors: monitors displaying this logical monitor
++	    * connector: name of the connector (e.g. DP-1, eDP-1 etc)
++	    * vendor: vendor name
++	    * product: product name
++	    * serial: product serial
++	* a{sv} properties: possibly other properties
++
++	Posisble transform values:
++	  0: normal
++	  1: 90°
++	  2: 180°
++	  3: 270°
++	  4: flipped
++	  5: 90° flipped
++	  6: 180° flipped
++	  7: 270° flipped
++
++
++	@layout_mode current layout mode represents the way logical monitors
++	are layed out on the screen. Possible modes include:
++
++	  1 : physical
++	  2 : logical
++
++	With physical layout mode, each logical monitor has the same dimensions
++	as the monitor modes of the associated monitors assigned to it, no
++	matter what scale is in use.
++
++	With logical mode, the dimension of a logical monitor is the dimension
++	of the monitor mode, divided by the logical monitor scale.
++
++
++	Possible @properties are:
++
++	* "supports-mirroring" (b): FALSE if mirroring not supported; TRUE or not
++	                            present if mirroring is supported.
++	* "layout-mode" (u): Represents in what way logical monitors are laid
++			     out on the screen. The layout mode can be either
++			     of the ones listed below. Absence of this property
++			     means the layout mode cannot be changed, and that
++			     "logical" mode is assumed to be used.
++	    * 1 : logical  - the dimension of a logical monitor is derived from
++			     the monitor modes associated with it, then scaled
++			     using the logical monitor scale.
++	    * 2 : physical - the dimension of a logical monitor is derived from
++			     the monitor modes associated with it.
++	    * 3 : logical with ui scaling - the dimension of a logical monitor
++			     is derived from the monitor modes associated with it,
++			     then scaled using the logical monitor scale that is also
++			     scaled by the global UI scaling (computed using the maximum
++			     ceiled scaling value across the displays).
++	* "supports-changing-layout-mode" (b): True if the layout mode can be
++					       changed. Absence of this means the
++					       layout mode cannot be changed.
++	* "global-scale-required" (b): True if all the logical monitors must
++				       always use the same scale. Absence of
++				       this means logical monitor scales can
++				       differ.
++	* "legacy-ui-scaling-factor" (i): The legacy scaling factor traditionally
++				          used to scale X11 clients (commonly
++					  communicated via the
++					  Gdk/WindowScalingFactor XSetting entry).
++    -->
++    <method name="GetCurrentState">
++      <arg name="serial" direction="out" type="u" />
++      <arg name="monitors" direction="out" type="a((ssss)a(siiddada{sv})a{sv})" />
++      <arg name="logical_monitors" direction="out" type="a(iiduba(ssss)a{sv})" />
++      <arg name="properties" direction="out" type="a{sv}" />
++    </method>
++
++    <!--
++	ApplyMonitorsConfig:
++	@serial: configuration serial
++	@method: configuration method
++	@logical_monitors: monitors configuration
++	@properties: properties
++
++	@method represents the way the configuration should be handled.
++
++	Possible methods:
++	  0: verify
++	  1: temporary
++	  2: persistent
++
++	@logical_monitors consists of a list of logical monitor configurations.
++	Each logical monitor configuration consists of:
++
++	* i: layout x position
++	* i: layout y position
++	* d: scale
++	* u: transform (see GetCurrentState)
++	* b primary: true if this is the primary logical monitor
++	* a(ssa{sv}): a list of monitors, each consisting of:
++	    * s: connector
++	    * s: monitor mode ID
++	    * a{sv}: monitor properties, including:
++	        - "enable_underscanning" (b): enable monitor underscanning;
++					      may only be set when underscanning
++					      is supported (see GetCurrentState).
++
++	@properties may effect the global monitor configuration state. Possible
++	properties are:
++
++	* "layout-mode" (u): layout mode the passed configuration is in; may
++			     only be set when changing the layout mode is
++			     supported (see GetCurrentState).
++    -->
++    <method name="ApplyMonitorsConfig">
++      <arg name="serial" direction="in" type="u" />
++      <arg name="method" direction="in" type="u" />
++      <arg name="logical_monitors" direction="in" type="a(iiduba(ssa{sv}))" />
++      <arg name="properties" direction="in" type="a{sv}" />
++    </method>
++
++    <!--
++	ResetMonitorsConfig:
++
++	Remove the user's saved monitor configurations for the running backend
++	and apply the default layout, as if no configuration file existed.
++	Nothing is written back; the next ApplyMonitorsConfig with the
++	persistent method recreates the file.
++    -->
++    <method name="ResetMonitorsConfig"/>
++  </interface>
++</node>
+diff --git a/data/org.cinnamon.Muffin.ScreenCast.xml b/data/org.cinnamon.Muffin.ScreenCast.xml
+new file mode 100644
+index 0000000..d51dff3
+--- /dev/null
++++ b/data/org.cinnamon.Muffin.ScreenCast.xml
+@@ -0,0 +1,149 @@
++<!DOCTYPE node PUBLIC
++'-//freedesktop//DTD D-BUS Object Introspection 1.0//EN'
++'http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd'>
++<node>
++
++  <!--
++      org.cinnamon.Muffin.ScreenCast:
++      @short_description: Screen cast interface
++
++      This API is private and not intended to be used outside of the integrated
++      system that uses libmuffin. No compatibility between versions are
++      promised.
++  -->
++  <interface name="org.cinnamon.Muffin.ScreenCast">
++
++    <!--
++	CreateSession:
++	@properties: Properties
++	@session_path: Path to the new session object
++
++	* "remote-desktop-session-id" (s): The ID of a remote desktop session.
++					   Remote desktop driven screen casts
++					   are started and stopped by the remote
++					   desktop session.
++	* "disable-animations" (b): Set to "true" if the screen cast application
++				    would prefer animations to be globally
++				    disabled, while the session is running. Default
++				    is "false". Available since version 3.
++    -->
++    <method name="CreateSession">
++      <arg name="properties" type="a{sv}" direction="in" />
++      <arg name="session_path" type="o" direction="out" />
++    </method>
++
++    <!--
++        Version:
++        @short_description: API version
++    -->
++    <property name="Version" type="i" access="read" />
++
++  </interface>
++
++  <!--
++       org.cinnamon.Muffin.ScreenCast.Session:
++       @short_description: Screen cast session
++  -->
++  <interface name="org.cinnamon.Muffin.ScreenCast.Session">
++
++    <!--
++	Start:
++
++	Start the screen cast session
++    -->
++    <method name="Start" />
++
++    <!--
++	Stop:
++
++	Stop the screen cast session
++    -->
++    <method name="Stop" />
++
++    <!--
++	Closed:
++
++	The session has closed.
++    -->
++    <signal name="Closed" />
++
++    <!--
++	RecordMonitor:
++	@connector: Connector of the monitor to record
++	@properties: Properties
++	@stream_path: Path to the new stream object
++
++	Record a single monitor.
++
++	Available @properties include:
++
++	* "cursor-mode" (u): Cursor mode. Default: 'hidden' (see below)
++	                     Available since API version 2.
++
++	Available cursor mode values:
++
++	0: hidden - cursor is not included in the stream
++	1: embedded - cursor is included in the framebuffer
++	2: metadata - cursor is included as metadata in the PipeWire stream
++    -->
++    <method name="RecordMonitor">
++      <arg name="connector" type="s" direction="in" />
++      <arg name="properties" type="a{sv}" direction="in" />
++      <arg name="stream_path" type="o" direction="out" />
++    </method>
++
++    <!--
++	RecordWindow:
++	@properties: Properties used determining what window to select
++	@stream_path: Path to the new stream object
++
++	Supported since API version 2.
++
++	Record a single window. The cursor will not be included.
++
++	Available @properties include:
++
++	* "window-id" (t): Id of the window to record.
++	* "cursor-mode" (u): Cursor mode. Default: 'hidden' (see RecordMonitor).
++
++    -->
++    <method name="RecordWindow">
++      <arg name="properties" type="a{sv}" direction="in" />
++      <arg name="stream_path" type="o" direction="out" />
++    </method>
++  </interface>
++
++  <!--
++       org.cinnamon.Muffin.ScreenCast.Stream:
++       @short_description: Screen cast stream
++  -->
++  <interface name="org.cinnamon.Muffin.ScreenCast.Stream">
++
++    <!--
++	PipeWireStreamAdded:
++	@short_description: Pipewire stream added
++
++	A signal emitted when PipeWire stream for the screen cast stream has
++	been created. The @node_id corresponds to the PipeWire stream node.
++    -->
++    <signal name="PipeWireStreamAdded">
++      <annotation name="org.gtk.GDBus.C.Name" value="pipewire-stream-added"/>
++      <arg name="node_id" type="u" direction="out" />
++    </signal>
++
++    <!--
++	Parameters:
++	@short_description: Optional stream parameters
++
++	Available parameters include:
++
++	* "position" (ii): Position of the source of the stream in the
++	                   compositor coordinate space.
++	* "size" (ii): Size of the source of the stream in the compositor
++		       coordinate space.
++    -->
++    <property name="Parameters" type="a{sv}" access="read" />
++
++  </interface>
++
++</node>
+diff --git a/src/meson.build b/src/meson.build
+index 9c57dbd..2712533 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -15,6 +15,7 @@ desktop_portal_dbus_interfaces = [
+   desktop_portal_interfaces_dir / 'org.freedesktop.impl.portal.Inhibit.xml',
+   desktop_portal_interfaces_dir / 'org.freedesktop.impl.portal.Lockdown.xml',
+   desktop_portal_interfaces_dir / 'org.freedesktop.impl.portal.Request.xml',
++  desktop_portal_interfaces_dir / 'org.freedesktop.impl.portal.ScreenCast.xml',
+   desktop_portal_interfaces_dir / 'org.freedesktop.impl.portal.Session.xml',
+   desktop_portal_interfaces_dir / 'org.freedesktop.impl.portal.Settings.xml',
+   desktop_portal_interfaces_dir / 'org.freedesktop.impl.portal.Wallpaper.xml',
+@@ -38,6 +39,9 @@ desktop_dbus_interfaces = files(
+   top_srcdir / 'data' / 'org.cinnamon.Screenshot.xml',
+   top_srcdir / 'data' / 'org.cinnamon.PortalHandlers.xml',
+   top_srcdir / 'data' / 'org.cinnamon.ScreenSaver.xml',
++  top_srcdir / 'data' / 'org.cinnamon.Muffin.ScreenCast.xml',
++  top_srcdir / 'data' / 'org.cinnamon.Muffin.DisplayConfig.xml',
++  top_srcdir / 'data' / 'org.Cinnamon.xml',
+   top_srcdir / 'data' / 'org.gnome.ScreenSaver.xml',
+   top_srcdir / 'data' / 'org.mate.ScreenSaver.xml'
+ )
+@@ -62,6 +66,7 @@ deps = [
+   dependency('glib-2.0', version: '>= 2.44'),
+   dependency('gio-unix-2.0'),
+   dependency('gtk+-3.0'),
++  dependency('json-glib-1.0'),
+   xdg_desktop_portal_dep,
+ ]
+ 
+@@ -70,6 +75,9 @@ sources = built_sources + files(
+   'inhibit.c',
+   'lockdown.c',
+   'request.c',
++  'screencast/muffinscreencast.c',
++  'screencast/screencast.c',
++  'screencast/screencastdialog.c',
+   'screenshot.c',
+   'session.c',
+   'settings.c',
+diff --git a/src/screencast/muffinscreencast.c b/src/screencast/muffinscreencast.c
+new file mode 100644
+index 0000000..4ece918
+--- /dev/null
++++ b/src/screencast/muffinscreencast.c
+@@ -0,0 +1,652 @@
++/*
++ * Copyright © 2026
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library. If not, see <http://www.gnu.org/licenses/>.
++ *
++ */
++
++#include "muffinscreencast.h"
++#include "common-dbus.h"
++#include "screencast.h"
++
++#include <stdint.h>
++#include <string.h>
++
++enum
++{
++  STREAM_SIGNAL_READY,
++
++  N_STREAM_SIGNALS
++};
++
++static guint stream_signals[N_STREAM_SIGNALS];
++
++enum
++{
++  SESSION_SIGNAL_READY,
++  SESSION_SIGNAL_CLOSED,
++
++  N_SESSION_SIGNALS
++};
++
++guint session_signals[N_SESSION_SIGNALS];
++
++enum
++{
++  ENABLED,
++  DISABLED,
++
++  N_SIGNALS
++};
++
++static guint signals[N_SIGNALS];
++
++typedef struct _MuffinScreenCastStream
++{
++  GObject parent;
++
++  MuffinScreenCastSession *session;
++
++  guint32 source_type;
++
++  guint32 id;
++  char *path;
++  OrgCinnamonMuffinScreenCastStream *proxy;
++
++  guint32 pipewire_node_id;
++
++  gboolean has_position;
++  int x;
++  int y;
++
++  gboolean has_size;
++  int width;
++  int height;
++} MuffinScreenCastStream;
++
++typedef struct _MuffinScreenCastStreamClass
++{
++  GObjectClass parent_class;
++} MuffinScreenCastStreamClass;
++
++typedef struct _MuffinScreenCastSession
++{
++  GObject parent;
++
++  char *path;
++  OrgCinnamonMuffinScreenCastSession *proxy;
++  gulong closed_handler_id;
++
++  GList *streams;
++  int n_needed_stream_node_ids;
++} MuffinScreenCastSession;
++
++typedef struct _MuffinScreenCastSessionClass
++{
++  GObjectClass parent_class;
++} MuffinScreenCastSessionClass;
++
++typedef struct _MuffinScreenCast
++{
++  GObject parent;
++
++  guint screen_cast_name_watch;
++  OrgCinnamonMuffinScreenCast *proxy;
++} MuffinScreenCast;
++
++typedef struct _MuffinScreenCastClass
++{
++  GObjectClass parent_class;
++} MuffinScreenCastClass;
++
++static GType muffin_screen_cast_stream_get_type (void);
++G_DEFINE_TYPE (MuffinScreenCastStream, muffin_screen_cast_stream, G_TYPE_OBJECT)
++
++static GType muffin_screen_cast_session_get_type (void);
++G_DEFINE_TYPE (MuffinScreenCastSession, muffin_screen_cast_session, G_TYPE_OBJECT)
++
++static GType muffin_screen_cast_get_type (void);
++G_DEFINE_TYPE (MuffinScreenCast, muffin_screen_cast, G_TYPE_OBJECT)
++
++static guint32
++muffin_screen_cast_stream_get_pipewire_node_id (MuffinScreenCastStream *stream)
++{
++  return stream->pipewire_node_id;
++}
++
++static gboolean
++muffin_screen_cast_stream_get_position (MuffinScreenCastStream *stream,
++                                        int *x,
++                                        int *y)
++{
++  if (!stream->has_position)
++    return FALSE;
++
++  *x = stream->x;
++  *y = stream->y;
++
++  return TRUE;
++}
++
++static gboolean
++muffin_screen_cast_stream_get_size (MuffinScreenCastStream *stream,
++                                    int *width,
++                                    int *height)
++{
++  if (!stream->has_size)
++    return FALSE;
++
++  *width = stream->width;
++  *height = stream->height;
++
++  return TRUE;
++}
++
++static void
++muffin_screen_cast_stream_finalize (GObject *object)
++{
++  MuffinScreenCastStream *stream = (MuffinScreenCastStream *)object;
++
++  g_clear_object (&stream->proxy);
++  g_free (stream->path);
++
++  G_OBJECT_CLASS (muffin_screen_cast_stream_parent_class)->finalize (object);
++}
++
++static void
++on_pipewire_stream_added (OrgCinnamonMuffinScreenCastStream *stream_proxy,
++                          guint arg_node_id,
++                          MuffinScreenCastStream *stream)
++{
++  stream->pipewire_node_id = arg_node_id;
++  g_signal_emit (stream, stream_signals[STREAM_SIGNAL_READY], 0);
++
++  stream->session->n_needed_stream_node_ids--;
++  if (stream->session->n_needed_stream_node_ids == 0)
++    g_signal_emit (stream->session, session_signals[SESSION_SIGNAL_READY], 0);
++}
++
++static void
++muffin_screen_cast_stream_init (MuffinScreenCastStream *stream)
++{
++}
++
++static void
++muffin_screen_cast_stream_class_init (MuffinScreenCastStreamClass *klass)
++{
++  GObjectClass *object_class = G_OBJECT_CLASS (klass);
++
++  object_class->finalize = muffin_screen_cast_stream_finalize;
++
++  stream_signals[STREAM_SIGNAL_READY] = g_signal_new ("ready",
++                                                      G_TYPE_FROM_CLASS (klass),
++                                                      G_SIGNAL_RUN_LAST,
++                                                      0,
++                                                      NULL, NULL,
++                                                      NULL,
++                                                      G_TYPE_NONE, 0);
++}
++
++void
++muffin_screen_cast_session_add_stream_properties (MuffinScreenCastSession *session,
++                                                  GVariantBuilder *streams_builder)
++{
++  char id[64] = { 0, };
++  GList *streams;
++  GList *l;
++
++  streams = session->streams;
++  for (l = streams; l; l = l->next)
++    {
++      MuffinScreenCastStream *stream = l->data;
++      GVariantBuilder stream_properties_builder;
++      int x, y;
++      int width, height;
++      guint32 pipewire_node_id;
++
++      g_variant_builder_init (&stream_properties_builder, G_VARIANT_TYPE_VARDICT);
++
++      g_snprintf (id, G_N_ELEMENTS (id), "%u", stream->id);
++      g_variant_builder_add (&stream_properties_builder, "{sv}",
++                             "id",
++                             g_variant_new_string (id));
++      g_variant_builder_add (&stream_properties_builder, "{sv}",
++                             "source_type",
++                             g_variant_new_uint32 (stream->source_type));
++
++      if (muffin_screen_cast_stream_get_position (stream, &x, &y))
++        g_variant_builder_add (&stream_properties_builder, "{sv}",
++                               "position",
++                               g_variant_new ("(ii)", x, y));
++      if (muffin_screen_cast_stream_get_size (stream, &width, &height))
++        g_variant_builder_add (&stream_properties_builder, "{sv}",
++                               "size",
++                               g_variant_new ("(ii)", width, height));
++
++      pipewire_node_id = muffin_screen_cast_stream_get_pipewire_node_id (stream);
++      g_variant_builder_add (streams_builder, "(ua{sv})",
++                             pipewire_node_id,
++                             &stream_properties_builder);
++    }
++}
++
++static guint32
++cursor_mode_to_muffin_cursor_mode (guint32 cursor_mode)
++{
++  switch (cursor_mode)
++    {
++    case 0: /* SCREEN_CAST_CURSOR_MODE_NONE */
++      g_assert_not_reached ();
++      return 0;
++    case 1: /* HIDDEN */
++      return 0;
++    case 2: /* EMBEDDED */
++      return 1;
++    case 4: /* METADATA */
++      return 2;
++    }
++
++  g_assert_not_reached ();
++}
++
++static gboolean
++muffin_screen_cast_session_record_window (MuffinScreenCastSession *session,
++                                          guint32 id,
++                                          guint64 window_id,
++                                          guint32 cursor_mode,
++                                          GError **error)
++{
++  OrgCinnamonMuffinScreenCastSession *session_proxy = session->proxy;
++  GVariantBuilder properties_builder;
++  GVariant *properties;
++  g_autofree char *stream_path = NULL;
++  GDBusConnection *connection;
++  OrgCinnamonMuffinScreenCastStream *stream_proxy;
++  MuffinScreenCastStream *stream;
++  GVariant *parameters;
++
++  g_variant_builder_init (&properties_builder, G_VARIANT_TYPE_VARDICT);
++  g_variant_builder_add (&properties_builder, "{sv}",
++                         "window-id",
++                         g_variant_new_uint64 (window_id));
++  if (cursor_mode != 0)
++    {
++      g_variant_builder_add (&properties_builder, "{sv}",
++                             "cursor-mode",
++                             g_variant_new_uint32 (cursor_mode_to_muffin_cursor_mode (cursor_mode)));
++    }
++  properties = g_variant_builder_end (&properties_builder);
++
++  if (!org_cinnamon_muffin_screen_cast_session_call_record_window_sync (session_proxy,
++                                                                        properties,
++                                                                        &stream_path,
++                                                                        NULL,
++                                                                        error))
++    return FALSE;
++
++  connection = g_dbus_proxy_get_connection (G_DBUS_PROXY (session_proxy));
++  stream_proxy =
++    org_cinnamon_muffin_screen_cast_stream_proxy_new_sync (connection,
++                                                           G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START,
++                                                           "org.cinnamon.Muffin.ScreenCast",
++                                                           stream_path,
++                                                           NULL,
++                                                           error);
++  if (!stream_proxy)
++    return FALSE;
++
++  stream = g_object_new (muffin_screen_cast_stream_get_type (), NULL);
++  stream->source_type = 2; /* SCREEN_CAST_SOURCE_TYPE_WINDOW */
++  stream->session = session;
++  stream->path = g_strdup (stream_path);
++  stream->proxy = stream_proxy;
++  stream->id = id;
++
++  parameters = org_cinnamon_muffin_screen_cast_stream_get_parameters (stream->proxy);
++  if (parameters)
++    {
++      if (g_variant_lookup (parameters, "position", "(ii)",
++                            &stream->x, &stream->y))
++        stream->has_position = TRUE;
++      if (g_variant_lookup (parameters, "size", "(ii)",
++                            &stream->width, &stream->height))
++        stream->has_size = TRUE;
++    }
++  else
++    {
++      g_warning ("Screen cast stream %s missing parameters", stream->path);
++    }
++
++  g_signal_connect (stream_proxy, "pipewire-stream-added",
++                    G_CALLBACK (on_pipewire_stream_added),
++                    stream);
++
++  session->streams = g_list_prepend (session->streams, stream);
++  session->n_needed_stream_node_ids++;
++
++  return TRUE;
++}
++
++static gboolean
++muffin_screen_cast_session_record_monitor (MuffinScreenCastSession *session,
++                                           guint32 id,
++                                           const char *connector,
++                                           guint32 cursor_mode,
++                                           GError **error)
++{
++  OrgCinnamonMuffinScreenCastSession *session_proxy = session->proxy;
++  GVariantBuilder properties_builder;
++  GVariant *properties;
++  g_autofree char *stream_path = NULL;
++  GDBusConnection *connection;
++  OrgCinnamonMuffinScreenCastStream *stream_proxy;
++  MuffinScreenCastStream *stream;
++  GVariant *parameters;
++
++  g_variant_builder_init (&properties_builder, G_VARIANT_TYPE_VARDICT);
++  if (cursor_mode != 0)
++    {
++      g_variant_builder_add (&properties_builder, "{sv}",
++                             "cursor-mode",
++                             g_variant_new_uint32 (cursor_mode_to_muffin_cursor_mode (cursor_mode)));
++    }
++  properties = g_variant_builder_end (&properties_builder);
++
++  if (!org_cinnamon_muffin_screen_cast_session_call_record_monitor_sync (session_proxy,
++                                                                         connector,
++                                                                         properties,
++                                                                         &stream_path,
++                                                                         NULL,
++                                                                         error))
++    return FALSE;
++
++  connection = g_dbus_proxy_get_connection (G_DBUS_PROXY (session_proxy));
++  stream_proxy =
++    org_cinnamon_muffin_screen_cast_stream_proxy_new_sync (connection,
++                                                           G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START,
++                                                           "org.cinnamon.Muffin.ScreenCast",
++                                                           stream_path,
++                                                           NULL,
++                                                           error);
++  if (!stream_proxy)
++    return FALSE;
++
++  stream = g_object_new (muffin_screen_cast_stream_get_type (), NULL);
++  stream->source_type = 1; /* SCREEN_CAST_SOURCE_TYPE_MONITOR */
++  stream->session = session;
++  stream->path = g_strdup (stream_path);
++  stream->proxy = stream_proxy;
++  stream->id = id;
++
++  parameters = org_cinnamon_muffin_screen_cast_stream_get_parameters (stream->proxy);
++  if (parameters)
++    {
++      if (g_variant_lookup (parameters, "position", "(ii)",
++                            &stream->x, &stream->y))
++        stream->has_position = TRUE;
++      if (g_variant_lookup (parameters, "size", "(ii)",
++                            &stream->width, &stream->height))
++        stream->has_size = TRUE;
++    }
++  else
++    {
++      g_warning ("Screen cast stream %s missing parameters", stream->path);
++    }
++
++  g_signal_connect (stream_proxy, "pipewire-stream-added",
++                    G_CALLBACK (on_pipewire_stream_added),
++                    stream);
++
++  session->streams = g_list_prepend (session->streams, stream);
++  session->n_needed_stream_node_ids++;
++
++  return TRUE;
++}
++
++gboolean
++muffin_screen_cast_session_record_selections (MuffinScreenCastSession *session,
++                                              GPtrArray *streams,
++                                              guint32 cursor_mode,
++                                              GError **error)
++{
++  guint i;
++
++  for (i = 0; i < streams->len; i++)
++    {
++      PickerItem *info = g_ptr_array_index (streams, i);
++
++      switch (info->type)
++        {
++        case SCREEN_CAST_SOURCE_TYPE_MONITOR:
++          if (!muffin_screen_cast_session_record_monitor (session,
++                                                          info->id,
++                                                          info->connector,
++                                                          cursor_mode,
++                                                          error))
++            return FALSE;
++          break;
++        case SCREEN_CAST_SOURCE_TYPE_WINDOW:
++          if (!muffin_screen_cast_session_record_window (session,
++                                                         info->id,
++                                                         info->window_id,
++                                                         cursor_mode,
++                                                         error))
++            return FALSE;
++          break;
++        case SCREEN_CAST_SOURCE_TYPE_VIRTUAL:
++          break;
++        }
++    }
++
++  return TRUE;
++}
++
++gboolean
++muffin_screen_cast_session_stop (MuffinScreenCastSession *session,
++                                 GError **error)
++{
++  OrgCinnamonMuffinScreenCastSession *session_proxy = session->proxy;
++
++  g_signal_handler_disconnect (session->proxy, session->closed_handler_id);
++
++  if (!org_cinnamon_muffin_screen_cast_session_call_stop_sync (session_proxy,
++                                                               NULL,
++                                                               error))
++    return FALSE;
++
++  return TRUE;
++}
++
++gboolean
++muffin_screen_cast_session_start (MuffinScreenCastSession *session,
++                                  GError **error)
++{
++  OrgCinnamonMuffinScreenCastSession *session_proxy = session->proxy;
++
++  if (!org_cinnamon_muffin_screen_cast_session_call_start_sync (session_proxy,
++                                                                NULL,
++                                                                error))
++    return FALSE;
++
++  return TRUE;
++}
++
++static void
++muffin_screen_cast_session_finalize (GObject *object)
++{
++  MuffinScreenCastSession *session = (MuffinScreenCastSession *)object;
++
++  g_list_free_full (session->streams, g_object_unref);
++  g_clear_object (&session->proxy);
++  g_free (session->path);
++
++  G_OBJECT_CLASS (muffin_screen_cast_session_parent_class)->finalize (object);
++}
++
++static void
++muffin_screen_cast_session_init (MuffinScreenCastSession *session)
++{
++}
++
++static void
++muffin_screen_cast_session_class_init (MuffinScreenCastSessionClass *klass)
++{
++  GObjectClass *object_class = G_OBJECT_CLASS (klass);
++
++  object_class->finalize = muffin_screen_cast_session_finalize;
++
++  session_signals[SESSION_SIGNAL_READY] = g_signal_new ("ready",
++                                                        G_TYPE_FROM_CLASS (klass),
++                                                        G_SIGNAL_RUN_LAST,
++                                                        0,
++                                                        NULL, NULL,
++                                                        NULL,
++                                                        G_TYPE_NONE, 0);
++  session_signals[SESSION_SIGNAL_CLOSED] = g_signal_new ("closed",
++                                                         G_TYPE_FROM_CLASS (klass),
++                                                         G_SIGNAL_RUN_LAST,
++                                                         0,
++                                                         NULL, NULL,
++                                                         NULL,
++                                                         G_TYPE_NONE, 0);
++}
++
++static void
++on_muffin_session_closed (OrgCinnamonMuffinScreenCastSession *session_proxy,
++                          MuffinScreenCastSession *session)
++{
++  g_signal_emit (session, session_signals[SESSION_SIGNAL_CLOSED], 0);
++}
++
++MuffinScreenCastSession *
++muffin_screen_cast_create_session (MuffinScreenCast *screen_cast,
++                                   GError **error)
++{
++  GVariantBuilder properties_builder;
++  GVariant *properties;
++  g_autofree char *session_path = NULL;
++  GDBusConnection *connection;
++  OrgCinnamonMuffinScreenCastSession *session_proxy;
++  MuffinScreenCastSession *session;
++
++  g_variant_builder_init (&properties_builder, G_VARIANT_TYPE_VARDICT);
++  properties = g_variant_builder_end (&properties_builder);
++  if (!org_cinnamon_muffin_screen_cast_call_create_session_sync (screen_cast->proxy,
++                                                                 properties,
++                                                                 &session_path,
++                                                                 NULL,
++                                                                 error))
++    return NULL;
++
++  connection = g_dbus_proxy_get_connection (G_DBUS_PROXY (screen_cast->proxy));
++  session_proxy =
++    org_cinnamon_muffin_screen_cast_session_proxy_new_sync (connection,
++                                                            G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START,
++                                                            "org.cinnamon.Muffin.ScreenCast",
++                                                            session_path,
++                                                            NULL,
++                                                            error);
++  if (!session_proxy)
++    return NULL;
++
++  session = g_object_new (muffin_screen_cast_session_get_type (), NULL);
++  session->path = g_steal_pointer (&session_path);
++  session->proxy = g_steal_pointer (&session_proxy);
++  session->closed_handler_id =
++    g_signal_connect (session->proxy,
++                      "closed", G_CALLBACK (on_muffin_session_closed),
++                      session);
++
++  return session;
++}
++
++static void
++muffin_screen_cast_name_appeared (GDBusConnection *connection,
++                                  const char *name,
++                                  const char *name_owner,
++                                  gpointer user_data)
++{
++  MuffinScreenCast *screen_cast = user_data;
++  g_autoptr(GError) error = NULL;
++
++  screen_cast->proxy =
++    org_cinnamon_muffin_screen_cast_proxy_new_sync (connection,
++                                                    G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START,
++                                                    "org.cinnamon.Muffin.ScreenCast",
++                                                    "/org/cinnamon/Muffin/ScreenCast",
++                                                    NULL,
++                                                    &error);
++  if (!screen_cast->proxy)
++    {
++      g_warning ("Failed to acquire org.cinnamon.Muffin.ScreenCast proxy: %s",
++                 error->message);
++      return;
++    }
++
++  g_signal_emit (screen_cast, signals[ENABLED], 0);
++}
++
++static void
++muffin_screen_cast_name_vanished (GDBusConnection *connection,
++                                  const char *name,
++                                  gpointer user_data)
++{
++  MuffinScreenCast *screen_cast = user_data;
++
++  g_clear_object (&screen_cast->proxy);
++
++  g_signal_emit (screen_cast, signals[DISABLED], 0);
++}
++
++static void
++muffin_screen_cast_init (MuffinScreenCast *screen_cast)
++{
++}
++
++static void
++muffin_screen_cast_class_init (MuffinScreenCastClass *klass)
++{
++  signals[ENABLED] = g_signal_new ("enabled",
++                                   G_TYPE_FROM_CLASS (klass),
++                                   G_SIGNAL_RUN_LAST,
++                                   0,
++                                   NULL, NULL,
++                                   NULL,
++                                   G_TYPE_NONE, 0);
++  signals[DISABLED] = g_signal_new ("disabled",
++                                    G_TYPE_FROM_CLASS (klass),
++                                    G_SIGNAL_RUN_LAST,
++                                    0,
++                                    NULL, NULL,
++                                    NULL,
++                                    G_TYPE_NONE, 0);
++}
++
++MuffinScreenCast *
++muffin_screen_cast_new (GDBusConnection *connection)
++{
++  MuffinScreenCast *screen_cast;
++
++  screen_cast = g_object_new (muffin_screen_cast_get_type (), NULL);
++  screen_cast->screen_cast_name_watch =
++    g_bus_watch_name (G_BUS_TYPE_SESSION,
++                      "org.cinnamon.Muffin.ScreenCast",
++                      G_BUS_NAME_WATCHER_FLAGS_NONE,
++                      muffin_screen_cast_name_appeared,
++                      muffin_screen_cast_name_vanished,
++                      screen_cast,
++                      NULL);
++
++  return screen_cast;
++}
+\ No newline at end of file
+diff --git a/src/screencast/muffinscreencast.h b/src/screencast/muffinscreencast.h
+new file mode 100644
+index 0000000..4352cd2
+--- /dev/null
++++ b/src/screencast/muffinscreencast.h
+@@ -0,0 +1,47 @@
++/*
++ * Copyright © 2026
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library. If not, see <http://www.gnu.org/licenses/>.
++ *
++ */
++
++#pragma once
++
++#include <glib-object.h>
++#include <gio/gio.h>
++#include <stdint.h>
++
++typedef struct _MuffinScreenCast MuffinScreenCast;
++typedef struct _MuffinScreenCastSession MuffinScreenCastSession;
++
++MuffinScreenCast *muffin_screen_cast_new (GDBusConnection *connection);
++
++int muffin_screen_cast_get_api_version (MuffinScreenCast *screen_cast);
++
++MuffinScreenCastSession *muffin_screen_cast_create_session (MuffinScreenCast *screen_cast,
++                                                            GError **error);
++
++gboolean muffin_screen_cast_session_record_selections (MuffinScreenCastSession *session,
++                                                       GPtrArray *streams,
++                                                       guint32 cursor_mode,
++                                                       GError **error);
++
++gboolean muffin_screen_cast_session_start (MuffinScreenCastSession *session,
++                                           GError **error);
++
++gboolean muffin_screen_cast_session_stop (MuffinScreenCastSession *session,
++                                          GError **error);
++
++void muffin_screen_cast_session_add_stream_properties (MuffinScreenCastSession *session,
++                                                       GVariantBuilder *streams_builder);
+\ No newline at end of file
+diff --git a/src/screencast/screencast.c b/src/screencast/screencast.c
+new file mode 100644
+index 0000000..ba07971
+--- /dev/null
++++ b/src/screencast/screencast.c
+@@ -0,0 +1,1019 @@
++/*
++ * Copyright © 2026
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library. If not, see <http://www.gnu.org/licenses/>.
++ *
++ */
++
++#include "config.h"
++
++#include <math.h>
++#include <string.h>
++
++#include <gio/gio.h>
++#include <glib/gi18n.h>
++#include <glib/gstdio.h>
++#include <gdk-pixbuf/gdk-pixbuf.h>
++#include <json-glib/json-glib.h>
++
++#include "xdg-desktop-portal-dbus.h"
++#include "common-dbus.h"
++
++#include "screencast.h"
++#include "screencastdialog.h"
++#include "muffinscreencast.h"
++#include "request.h"
++#include "session.h"
++#include "utils.h"
++
++#define CINNAMON_SCREEN_CAST_SCRIPT \
++  "global.get_window_actors().map(a => a.meta_window)." \
++  "filter(w => w && !w.is_skip_taskbar() && " \
++  "w.get_window_type() !== 1 && w.get_window_type() !== 2)." \
++  "map(w => [String(w.get_id()), w.get_title() || '', w.get_wm_class() || ''])"
++
++typedef enum _ScDisplayRotation
++{
++  SC_DISPLAY_ROTATION_NONE,
++  SC_DISPLAY_ROTATION_90,
++  SC_DISPLAY_ROTATION_180,
++  SC_DISPLAY_ROTATION_270,
++  SC_DISPLAY_ROTATION_FLIPPED,
++  SC_DISPLAY_ROTATION_90_FLIPPED,
++  SC_DISPLAY_ROTATION_180_FLIPPED,
++  SC_DISPLAY_ROTATION_270_FLIPPED,
++} ScDisplayRotation;
++
++static MuffinScreenCast *muffin_screen_cast;
++static OrgCinnamon *cinnamon;
++
++static MuffinMonitor *muffin_monitor_new (const char *connector,
++                                          const char *label,
++                                          gboolean primary,
++                                          int x,
++                                          int y,
++                                          int width,
++                                          int height,
++                                          double scale,
++                                          guint rotation,
++                                          guint layout_mode);
++
++void
++picker_item_free (gpointer data)
++{
++  PickerItem *item = data;
++
++  g_free (item->title);
++  g_free (item->subtitle);
++  g_free (item->connector);
++  g_free (item);
++}
++
++static PickerItem *
++picker_item_new (ScreenCastSourceType type,
++                 guint32 id)
++{
++  PickerItem *item;
++
++  item = g_new0 (PickerItem, 1);
++  item->type = type;
++  item->id = id;
++
++  return item;
++}
++
++static void
++monitor_free (gpointer data)
++{
++  MuffinMonitor *monitor = data;
++
++  g_free (monitor->connector);
++  g_free (monitor->label);
++  g_free (monitor);
++}
++
++static gboolean
++monitor_is_rotated (guint rotation)
++{
++  return rotation == SC_DISPLAY_ROTATION_90 ||
++         rotation == SC_DISPLAY_ROTATION_270 ||
++         rotation == SC_DISPLAY_ROTATION_90_FLIPPED ||
++         rotation == SC_DISPLAY_ROTATION_270_FLIPPED;
++}
++
++static MuffinMonitor *
++muffin_monitor_new (const char *connector,
++                    const char *label,
++                    gboolean primary,
++                    int x,
++                    int y,
++                    int width,
++                    int height,
++                    double scale,
++                    guint rotation,
++                    guint layout_mode)
++{
++  MuffinMonitor *monitor;
++
++  monitor = g_new0 (MuffinMonitor, 1);
++  monitor->connector = g_strdup (connector);
++  monitor->label = g_strdup (label);
++  monitor->primary = primary;
++  monitor->x = x;
++  monitor->y = y;
++
++  if (layout_mode == 2) /* PHYSICAL */
++    {
++      monitor->width = width;
++      monitor->height = height;
++    }
++  else
++    {
++      monitor->width = round (width / scale);
++      monitor->height = round (height / scale);
++    }
++
++  if (monitor_is_rotated (rotation))
++    {
++      int tmp = monitor->width;
++
++      monitor->width = monitor->height;
++      monitor->height = tmp;
++    }
++
++  return monitor;
++}
++
++static void
++read_current_width_and_height (GVariantIter *modes,
++                               int *width,
++                               int *height)
++{
++  while (TRUE)
++    {
++      g_autoptr(GVariant) variant = NULL;
++      g_autoptr(GVariant) properties_variant = NULL;
++      gboolean is_current;
++
++      if (!g_variant_iter_next (modes, "@(siiddada{sv})", &variant))
++        break;
++
++      g_variant_get (variant, "(siiddad@a{sv})",
++                     NULL, /* mode_id */
++                     width,
++                     height,
++                     NULL, /* refresh_rate */
++                     NULL, /* preferred_scale */
++                     NULL, /* supported_scales */
++                     &properties_variant);
++      if (!g_variant_lookup (properties_variant, "is-current", "b", &is_current))
++        is_current = FALSE;
++
++      if (is_current)
++        return;
++    }
++
++  *width = 0;
++  *height = 0;
++}
++
++static GPtrArray *
++get_monitors (GDBusConnection *connection)
++{
++  g_autoptr(GError) error = NULL;
++  g_autoptr(GVariant) monitors = NULL;
++  g_autoptr(GVariant) logical_monitors = NULL;
++  g_autoptr(GVariant) properties = NULL;
++  g_autoptr(OrgCinnamonMuffinDisplayConfig) proxy = NULL;
++  g_autoptr(GPtrArray) result = NULL;
++  GVariantIter monitors_iter;
++  GVariantIter logical_iter;
++  GHashTable *monitor_map;
++  guint layout_mode = 1; /* LOGICAL */
++  guint serial;
++
++  proxy = org_cinnamon_muffin_display_config_proxy_new_sync (connection,
++                                                             G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START,
++                                                             "org.cinnamon.Muffin.DisplayConfig",
++                                                             "/org/cinnamon/Muffin/DisplayConfig",
++                                                             NULL,
++                                                             &error);
++  if (!proxy)
++    {
++      g_warning ("Failed to acquire org.cinnamon.Muffin.DisplayConfig proxy: %s",
++                 error->message);
++      return NULL;
++    }
++
++  if (!org_cinnamon_muffin_display_config_call_get_current_state_sync (proxy,
++                                                                       &serial,
++                                                                       &monitors,
++                                                                       &logical_monitors,
++                                                                       &properties,
++                                                                       NULL,
++                                                                       &error))
++    {
++      g_warning ("Failed to get display state: %s", error->message);
++      return NULL;
++    }
++
++  g_variant_lookup (properties, "layout-mode", "u", &layout_mode);
++
++  monitor_map = g_hash_table_new_full (g_str_hash, g_str_equal,
++                                       g_free, monitor_free);
++
++  g_variant_iter_init (&monitors_iter, monitors);
++  while (TRUE)
++    {
++      g_autoptr(GVariant) monitor_variant = NULL;
++      g_autofree char *connector = NULL;
++      g_autofree char *vendor = NULL;
++      g_autofree char *product = NULL;
++      g_autofree char *serial_s = NULL;
++      g_autoptr(GVariantIter) modes = NULL;
++      g_autoptr(GVariant) monitor_properties = NULL;
++      g_autofree char *display_name = NULL;
++      MuffinMonitor *monitor;
++
++      if (!g_variant_iter_next (&monitors_iter, "@((ssss)a(siiddada{sv})a{sv})",
++                                &monitor_variant))
++        break;
++
++      g_variant_get (monitor_variant, "((ssss)a(siiddada{sv})@a{sv})",
++                     &connector,
++                     &vendor,
++                     &product,
++                     &serial_s,
++                     &modes,
++                     &monitor_properties);
++      if (!g_variant_lookup (monitor_properties, "display-name", "s", &display_name))
++        display_name = g_strdup (connector);
++
++      monitor = g_new0 (MuffinMonitor, 1);
++      monitor->connector = g_strdup (connector);
++      monitor->label = g_strdup (display_name);
++      read_current_width_and_height (modes, &monitor->width, &monitor->height);
++
++      g_hash_table_insert (monitor_map, g_strdup (connector), monitor);
++    }
++
++  result = g_ptr_array_new_with_free_func (monitor_free);
++
++  g_variant_iter_init (&logical_iter, logical_monitors);
++  while (TRUE)
++    {
++      g_autoptr(GVariant) logical_variant = NULL;
++      g_autoptr(GVariantIter) monitors_iter_inner = NULL;
++      g_autoptr(GString) label_builder = NULL;
++      MuffinMonitor *first_monitor = NULL;
++      int x, y;
++      double scale;
++      guint rotation;
++      gboolean is_primary;
++
++      if (!g_variant_iter_next (&logical_iter, "@(iiduba(ssss)a{sv})",
++                                &logical_variant))
++        break;
++
++      g_variant_get (logical_variant, "(iiduba(ssss)a{sv})",
++                     &x, &y, &scale, &rotation, &is_primary,
++                     &monitors_iter_inner, NULL);
++
++      label_builder = g_string_new (NULL);
++      while (TRUE)
++        {
++          g_autoptr(GVariant) monitor_variant = NULL;
++          g_autofree char *connector = NULL;
++          MuffinMonitor *monitor;
++
++          if (!g_variant_iter_next (monitors_iter_inner, "@(ssss)",
++                                    &monitor_variant))
++            break;
++
++          g_variant_get (monitor_variant, "(ssss)",
++                         &connector, NULL, NULL, NULL);
++
++          monitor = g_hash_table_lookup (monitor_map, connector);
++          if (!monitor)
++            continue;
++
++          if (!first_monitor)
++            first_monitor = monitor;
++
++          if (label_builder->len > 0)
++            g_string_append_c (label_builder, ' ');
++          g_string_append (label_builder, monitor->label);
++        }
++
++      if (!first_monitor)
++        continue;
++
++      g_ptr_array_add (result,
++                       muffin_monitor_new (first_monitor->connector,
++                                           label_builder->str,
++                                           is_primary,
++                                           x, y,
++                                           first_monitor->width,
++                                           first_monitor->height,
++                                           scale,
++                                           rotation,
++                                           layout_mode));
++    }
++
++  g_hash_table_destroy (monitor_map);
++
++  return g_steal_pointer (&result);
++}
++
++static GPtrArray *
++get_windows (GDBusConnection *connection)
++{
++  g_autoptr(GError) error = NULL;
++  g_autoptr(JsonParser) parser = NULL;
++  JsonNode *root;
++  JsonArray *array;
++  g_autoptr(GPtrArray) result = NULL;
++  gboolean success;
++  g_autofree char *response = NULL;
++
++  if (!cinnamon)
++    return NULL;
++
++  if (!org_cinnamon_call_eval_sync (cinnamon,
++                                    CINNAMON_SCREEN_CAST_SCRIPT,
++                                    &success,
++                                    &response,
++                                    NULL,
++                                    &error))
++    {
++      g_warning ("Failed to query windows: %s", error->message);
++      return NULL;
++    }
++
++  if (!success)
++    {
++      g_warning ("Cinnamon Eval failed to list windows");
++      return NULL;
++    }
++
++  parser = json_parser_new ();
++  if (!json_parser_load_from_data (parser, response, -1, &error))
++    {
++      g_warning ("Failed to parse window list: %s", error->message);
++      return NULL;
++    }
++
++  root = json_parser_get_root (parser);
++  if (!root || !JSON_NODE_HOLDS_ARRAY (root))
++    return NULL;
++
++  array = json_node_get_array (root);
++  result = g_ptr_array_new_with_free_func (NULL);
++
++  for (guint i = 0; i < json_array_get_length (array); i++)
++    {
++      JsonNode *element = json_array_get_element (array, i);
++      JsonArray *entry;
++      PickerItem *item;
++
++      if (!element || !JSON_NODE_HOLDS_ARRAY (element))
++        continue;
++
++      entry = json_node_get_array (element);
++      if (json_array_get_length (entry) < 3)
++        continue;
++
++      item = picker_item_new (SCREEN_CAST_SOURCE_TYPE_WINDOW, i);
++      item->window_id = (guint64) g_ascii_strtoull (json_array_get_string_element (entry, 0),
++                                                    NULL, 10);
++      item->title = g_strdup (json_array_get_string_element (entry, 1));
++      item->subtitle = g_strdup (json_array_get_string_element (entry, 2));
++
++      g_ptr_array_add (result, item);
++    }
++
++  return g_steal_pointer (&result);
++}
++
++typedef struct _ScreenCastSession
++{
++  Session parent;
++
++  char *app_id;
++  ScreenCastSelection selection;
++  MuffinScreenCastSession *muffin_session;
++  gboolean started;
++} ScreenCastSession;
++
++typedef struct _ScreenCastSessionClass
++{
++  SessionClass parent_class;
++} ScreenCastSessionClass;
++
++static GType screencast_session_get_type (void);
++G_DEFINE_TYPE (ScreenCastSession, screencast_session, session_get_type ())
++
++static void
++screencast_session_close (Session *session)
++{
++  ScreenCastSession *screencast_session = (ScreenCastSession *)session;
++  GError *error = NULL;
++
++  g_debug ("Closing screencast session");
++
++  if (screencast_session->muffin_session)
++    {
++      muffin_screen_cast_session_stop (screencast_session->muffin_session,
++                                       &error);
++      if (error)
++        {
++          g_warning ("Failed to stop muffin screencast session: %s",
++                     error->message);
++          g_clear_error (&error);
++        }
++
++      g_clear_object (&screencast_session->muffin_session);
++    }
++}
++
++static void
++screencast_session_finalize (GObject *object)
++{
++  ScreenCastSession *screencast_session = (ScreenCastSession *)object;
++
++  g_free (screencast_session->app_id);
++
++  G_OBJECT_CLASS (screencast_session_parent_class)->finalize (object);
++}
++
++static void
++screencast_session_init (ScreenCastSession *screencast_session)
++{
++  screencast_session->selection.source_types =
++    SCREEN_CAST_SOURCE_TYPE_MONITOR | SCREEN_CAST_SOURCE_TYPE_WINDOW;
++  screencast_session->selection.cursor_mode = SCREEN_CAST_CURSOR_MODE_HIDDEN;
++}
++
++static void
++screencast_session_class_init (ScreenCastSessionClass *klass)
++{
++  GObjectClass *gobject_class;
++  SessionClass *session_class;
++
++  gobject_class = (GObjectClass *)klass;
++  gobject_class->finalize = screencast_session_finalize;
++
++  session_class = (SessionClass *)klass;
++  session_class->close = screencast_session_close;
++}
++
++static ScreenCastSession *
++screencast_session_new (const char *app_id,
++                        const char *session_handle)
++{
++  ScreenCastSession *screencast_session;
++
++  g_debug ("Creating screencast session %s", session_handle);
++
++  screencast_session = g_object_new (screencast_session_get_type (),
++                                     "id", session_handle,
++                                     NULL);
++  screencast_session->app_id = g_strdup (app_id);
++
++  return screencast_session;
++}
++
++typedef struct _StartOperation
++{
++  ScreenCastSession *session;
++  XdpImplScreenCast *impl;
++  GDBusMethodInvocation *invocation;
++  Request *request;
++  ScreenCastDialog *dialog;
++  GPtrArray *items;
++  MuffinScreenCastSession *muffin_session;
++  gboolean completed;
++} StartOperation;
++
++static void
++start_operation_free (StartOperation *op)
++{
++  if (op->muffin_session)
++    g_signal_handlers_disconnect_by_data (op->muffin_session, op);
++
++  g_clear_object (&op->request);
++
++  if (op->dialog)
++    {
++      screencast_dialog_destroy (op->dialog);
++      op->dialog = NULL;
++    }
++
++  g_clear_pointer (&op->items, g_ptr_array_unref);
++
++  g_free (op);
++}
++
++static void
++start_operation_complete (StartOperation *op,
++                          guint response,
++                          GVariant *results)
++{
++  if (op->completed)
++    {
++      if (results)
++        g_variant_unref (results);
++      return;
++    }
++
++  op->completed = TRUE;
++
++  if (op->request->exported)
++    request_unexport (op->request);
++
++  if (!results)
++    results = g_variant_new_array (G_VARIANT_TYPE ("{sv}"), NULL, 0);
++
++  xdp_impl_screen_cast_complete_start (op->impl,
++                                       op->invocation,
++                                       response,
++                                       results);
++  g_variant_unref (results);
++
++  start_operation_free (op);
++}
++
++static void
++start_operation_fail (StartOperation *op,
++                      const char *message)
++{
++  g_warning ("Screencast start failed: %s", message);
++  start_operation_complete (op, 2, NULL);
++}
++
++static void
++start_operation_cancel (StartOperation *op)
++{
++  start_operation_complete (op, 1, NULL);
++}
++
++static void
++on_muffin_session_closed (MuffinScreenCastSession *muffin_session,
++                          gpointer user_data)
++{
++  StartOperation *op = user_data;
++
++  if (op->completed)
++    return;
++
++  start_operation_fail (op, "Muffin screen cast session closed");
++}
++
++static void
++on_muffin_session_ready (MuffinScreenCastSession *muffin_session,
++                         gpointer user_data)
++{
++  StartOperation *op = user_data;
++  GVariantBuilder streams_builder;
++  GVariantBuilder results_builder;
++  GVariant *results;
++
++  if (op->completed)
++    return;
++
++  g_variant_builder_init (&streams_builder, G_VARIANT_TYPE ("a(ua{sv})"));
++  muffin_screen_cast_session_add_stream_properties (muffin_session,
++                                                    &streams_builder);
++
++  g_variant_builder_init (&results_builder, G_VARIANT_TYPE_VARDICT);
++  g_variant_builder_add (&results_builder, "{sv}",
++                         "streams",
++                         g_variant_builder_end (&streams_builder));
++  results = g_variant_builder_end (&results_builder);
++
++  op->session->started = TRUE;
++
++  start_operation_complete (op, 0, results);
++}
++
++static gboolean
++start_muffin_session (StartOperation *op,
++                      GArray *selected_indices)
++{
++  g_autoptr(GError) error = NULL;
++  g_autoptr(GPtrArray) selections = NULL;
++  MuffinScreenCastSession *muffin_session;
++  guint i;
++
++  selections = g_ptr_array_new_with_free_func (NULL);
++  for (i = 0; i < selected_indices->len; i++)
++    {
++      guint index = g_array_index (selected_indices, guint, i);
++
++      if (index < op->items->len)
++        g_ptr_array_add (selections, g_ptr_array_index (op->items, index));
++    }
++
++  if (selections->len == 0)
++    {
++      start_operation_fail (op, "No source selected");
++      return FALSE;
++    }
++
++  muffin_session = muffin_screen_cast_create_session (muffin_screen_cast,
++                                                      &error);
++  if (!muffin_session)
++    {
++      start_operation_fail (op, error->message);
++      return FALSE;
++    }
++
++  if (!muffin_screen_cast_session_record_selections (muffin_session,
++                                                     selections,
++                                                     op->session->selection.cursor_mode,
++                                                     &error))
++    {
++      g_clear_object (&muffin_session);
++      start_operation_fail (op, error->message);
++      return FALSE;
++    }
++
++  if (!muffin_screen_cast_session_start (muffin_session, &error))
++    {
++      g_clear_object (&muffin_session);
++      start_operation_fail (op, error->message);
++      return FALSE;
++    }
++
++  op->muffin_session = muffin_session;
++  op->session->muffin_session = muffin_session;
++
++  g_signal_connect (op->muffin_session, "ready",
++                    G_CALLBACK (on_muffin_session_ready), op);
++  g_signal_connect (op->muffin_session, "closed",
++                    G_CALLBACK (on_muffin_session_closed), op);
++
++  return TRUE;
++}
++
++static void
++on_dialog_done (ScreenCastDialog *dialog,
++                gboolean accepted,
++                GArray *selected_indices,
++                gpointer user_data)
++{
++  StartOperation *op = user_data;
++
++  if (op->completed)
++    return;
++
++  op->dialog = NULL;
++
++  if (!accepted || !selected_indices || selected_indices->len == 0)
++    {
++      start_operation_cancel (op);
++      return;
++    }
++
++  start_muffin_session (op, selected_indices);
++}
++
++static gboolean
++on_request_close (XdpImplRequest *object,
++                  GDBusMethodInvocation *invocation,
++                  gpointer user_data)
++{
++  StartOperation *op = user_data;
++
++  if (op->completed)
++    return FALSE;
++
++  start_operation_cancel (op);
++
++  return FALSE;
++}
++
++static GdkPixbuf *
++capture_preview (PickerItem *item,
++                 const char *path)
++{
++  g_autoptr(GError) error = NULL;
++  g_autofree char *script = NULL;
++  g_autofree char *response = NULL;
++  gboolean success = FALSE;
++
++  if (!cinnamon)
++    return NULL;
++
++  if (item->type == SCREEN_CAST_SOURCE_TYPE_MONITOR)
++    {
++      script = g_strdup_printf (
++        "var f='%s';var l=new imports.gi.GLib.MainLoop(null,false);var o=false;"
++        "var s=new imports.gi.Cinnamon.Screenshot();var u=global.ui_scale||1;"
++        "s.screenshot_area(false,Math.round(%d*u),Math.round(%d*u),"
++        "Math.round(%d*u),Math.round(%d*u),f,false,"
++        "function(a,b){o=b;l.quit();});"
++        "l.run();o;",
++        path,
++        item->x,
++        item->y,
++        item->width,
++        item->height);
++    }
++  else if (item->type == SCREEN_CAST_SOURCE_TYPE_WINDOW)
++    {
++      script = g_strdup_printf (
++        "var f='%s';var l=new imports.gi.GLib.MainLoop(null,false);var o=false;"
++        "var s=new imports.gi.Cinnamon.Screenshot();"
++        "s.screenshot_window_by_id(%" G_GUINT64_FORMAT ",false,false,f,false,"
++        "function(a,b){o=b;l.quit();});"
++        "l.run();o;",
++        path,
++        item->window_id);
++    }
++  else
++    {
++      return NULL;
++    }
++
++  if (!org_cinnamon_call_eval_sync (cinnamon,
++                                    script,
++                                    &success,
++                                    &response,
++                                    NULL,
++                                    &error))
++    {
++      g_warning ("Failed to capture preview: %s", error->message);
++      return NULL;
++    }
++
++  if (!g_file_test (path, G_FILE_TEST_EXISTS))
++    return NULL;
++
++  return gdk_pixbuf_new_from_file (path, &error);
++}
++
++static gboolean
++handle_start (XdpImplScreenCast *object,
++              GDBusMethodInvocation *invocation,
++              const char *arg_handle,
++              const char *arg_session_handle,
++              const char *arg_app_id,
++              const char *arg_parent_window,
++              GVariant *arg_options)
++{
++  ScreenCastSession *session;
++  StartOperation *op;
++  GDBusConnection *connection;
++  g_autofree char *preview_dir = NULL;
++  guint i;
++
++  g_debug ("Got new Start request");
++
++  connection = g_dbus_method_invocation_get_connection (invocation);
++
++  session = (ScreenCastSession *)lookup_session (arg_session_handle);
++  if (!session)
++    {
++      g_warning ("No session found for %s", arg_session_handle);
++      xdp_impl_screen_cast_complete_start (object, invocation, 2,
++                                           g_variant_new_array (G_VARIANT_TYPE ("{sv}"), NULL, 0));
++      return TRUE;
++    }
++
++  if (session->started)
++    {
++      g_warning ("Session already started");
++      xdp_impl_screen_cast_complete_start (object, invocation, 2,
++                                           g_variant_new_array (G_VARIANT_TYPE ("{sv}"), NULL, 0));
++      return TRUE;
++    }
++
++  op = g_new0 (StartOperation, 1);
++  op->session = session;
++  op->impl = object;
++  op->invocation = invocation;
++  op->request = request_new (g_dbus_method_invocation_get_sender (invocation),
++                             arg_app_id,
++                             arg_handle);
++  op->items = g_ptr_array_new_with_free_func (picker_item_free);
++
++  if (session->selection.source_types & SCREEN_CAST_SOURCE_TYPE_MONITOR)
++    {
++      g_autoptr(GPtrArray) monitors = NULL;
++
++      monitors = get_monitors (connection);
++      for (i = 0; monitors && i < monitors->len; i++)
++        {
++          MuffinMonitor *monitor = g_ptr_array_index (monitors, i);
++          PickerItem *item;
++
++          item = picker_item_new (SCREEN_CAST_SOURCE_TYPE_MONITOR, i);
++          item->title = g_strdup (monitor->label);
++          item->subtitle = g_strdup_printf ("%d×%d%s",
++                                            monitor->width,
++                                            monitor->height,
++                                            monitor->primary ? "  (Primary)" : "");
++          item->connector = g_strdup (monitor->connector);
++          item->x = monitor->x;
++          item->y = monitor->y;
++          item->width = monitor->width;
++          item->height = monitor->height;
++          g_ptr_array_add (op->items, item);
++        }
++    }
++
++  if (session->selection.source_types & SCREEN_CAST_SOURCE_TYPE_WINDOW)
++    {
++      g_autoptr(GPtrArray) windows = NULL;
++      guint base_id = op->items->len;
++
++      windows = get_windows (connection);
++      for (i = 0; windows && i < windows->len; i++)
++        {
++          PickerItem *window = g_ptr_array_index (windows, i);
++
++          window->id = base_id + i;
++          g_ptr_array_add (op->items, window);
++        }
++    }
++
++  if (op->items->len == 0)
++    {
++      start_operation_fail (op, "No shareable sources found");
++      return TRUE;
++    }
++
++  g_signal_connect (op->request, "handle-close",
++                    G_CALLBACK (on_request_close), op);
++  request_export (op->request, connection);
++
++  op->dialog = screencast_dialog_new (_("Choose what to share"),
++                                      session->selection.multiple);
++
++  preview_dir = g_dir_make_tmp ("xdp-xapp-preview-XXXXXX", NULL);
++
++  for (i = 0; i < op->items->len; i++)
++    {
++      PickerItem *item = g_ptr_array_index (op->items, i);
++      g_autoptr(GdkPixbuf) preview = NULL;
++
++      if (preview_dir)
++        {
++          g_autofree char *path = g_strdup_printf ("%s/%u.png", preview_dir, i);
++
++          preview = capture_preview (item, path);
++          g_remove (path);
++        }
++
++      screencast_dialog_add_item (op->dialog, item->title, item->subtitle, preview);
++    }
++
++  if (preview_dir)
++    g_rmdir (preview_dir);
++
++  screencast_dialog_set_done_func (op->dialog, on_dialog_done, op);
++  screencast_dialog_present (op->dialog);
++
++  return TRUE;
++}
++
++static gboolean
++handle_select_sources (XdpImplScreenCast *object,
++                       GDBusMethodInvocation *invocation,
++                       const char *arg_handle,
++                       const char *arg_session_handle,
++                       const char *arg_app_id,
++                       GVariant *arg_options)
++{
++  ScreenCastSession *session;
++  guint32 types = 0;
++  gboolean multiple = FALSE;
++  guint32 cursor_mode = SCREEN_CAST_CURSOR_MODE_HIDDEN;
++
++  g_debug ("Got new SelectSources request");
++
++  session = (ScreenCastSession *)lookup_session (arg_session_handle);
++  if (!session)
++    {
++      g_warning ("No session found for %s", arg_session_handle);
++      xdp_impl_screen_cast_complete_select_sources (object, invocation, 2,
++                                                    g_variant_new_array (G_VARIANT_TYPE ("{sv}"), NULL, 0));
++      return TRUE;
++    }
++
++  g_variant_lookup (arg_options, "types", "u", &types);
++  g_variant_lookup (arg_options, "multiple", "b", &multiple);
++  g_variant_lookup (arg_options, "cursor_mode", "u", &cursor_mode);
++
++  session->selection.multiple = multiple;
++  session->selection.cursor_mode = cursor_mode;
++
++  if (types)
++    session->selection.source_types = types;
++  else
++    session->selection.source_types =
++      SCREEN_CAST_SOURCE_TYPE_MONITOR | SCREEN_CAST_SOURCE_TYPE_WINDOW;
++
++  g_debug ("Screencast selection: types=%u multiple=%d cursor_mode=%u",
++           session->selection.source_types,
++           session->selection.multiple,
++           session->selection.cursor_mode);
++
++  xdp_impl_screen_cast_complete_select_sources (object, invocation, 0,
++                                                g_variant_new_array (G_VARIANT_TYPE ("{sv}"), NULL, 0));
++
++  return TRUE;
++}
++
++static gboolean
++handle_create_session (XdpImplScreenCast *object,
++                       GDBusMethodInvocation *invocation,
++                       const char *arg_handle,
++                       const char *arg_session_handle,
++                       const char *arg_app_id,
++                       GVariant *arg_options)
++{
++  g_autoptr(GError) error = NULL;
++  int response;
++  Session *session;
++
++  g_debug ("Got new CreateSession request");
++
++  session = (Session *)screencast_session_new (arg_app_id, arg_session_handle);
++
++  if (!session_export (session,
++                       g_dbus_method_invocation_get_connection (invocation),
++                       &error))
++    {
++      g_clear_object (&session);
++      g_warning ("Failed to create screencast session: %s", error->message);
++      response = 2;
++    }
++  else
++    {
++      response = 0;
++    }
++
++  xdp_impl_screen_cast_complete_create_session (object, invocation, response,
++                                                g_variant_new_array (G_VARIANT_TYPE ("{sv}"), NULL, 0));
++
++  return TRUE;
++}
++
++gboolean
++screen_cast_init (GDBusConnection *bus,
++                  GError **error)
++{
++  GDBusInterfaceSkeleton *helper;
++
++  helper = G_DBUS_INTERFACE_SKELETON (xdp_impl_screen_cast_skeleton_new ());
++
++  g_object_set (helper,
++                "version", 5,
++                "available-source-types",
++                SCREEN_CAST_SOURCE_TYPE_MONITOR | SCREEN_CAST_SOURCE_TYPE_WINDOW,
++                "available-cursor-modes",
++                SCREEN_CAST_CURSOR_MODE_HIDDEN |
++                SCREEN_CAST_CURSOR_MODE_EMBEDDED |
++                SCREEN_CAST_CURSOR_MODE_METADATA,
++                NULL);
++
++  g_signal_connect (helper, "handle-create-session",
++                    G_CALLBACK (handle_create_session), NULL);
++  g_signal_connect (helper, "handle-select-sources",
++                    G_CALLBACK (handle_select_sources), NULL);
++  g_signal_connect (helper, "handle-start",
++                    G_CALLBACK (handle_start), NULL);
++
++  if (!g_dbus_interface_skeleton_export (helper,
++                                         bus,
++                                         DESKTOP_PORTAL_OBJECT_PATH,
++                                         error))
++    return FALSE;
++
++  muffin_screen_cast = muffin_screen_cast_new (bus);
++  cinnamon = org_cinnamon_proxy_new_sync (bus,
++                                          G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START,
++                                          "org.Cinnamon",
++                                          "/org/Cinnamon",
++                                          NULL,
++                                          error);
++  if (!cinnamon)
++    return FALSE;
++
++  g_debug ("providing %s", g_dbus_interface_skeleton_get_info (helper)->name);
++
++  return TRUE;
++}
+\ No newline at end of file
+diff --git a/src/screencast/screencast.h b/src/screencast/screencast.h
+new file mode 100644
+index 0000000..4438701
+--- /dev/null
++++ b/src/screencast/screencast.h
+@@ -0,0 +1,75 @@
++/*
++ * Copyright © 2026
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library. If not, see <http://www.gnu.org/licenses/>.
++ *
++ */
++
++#pragma once
++
++#include <glib.h>
++#include <gio/gio.h>
++#include <stdint.h>
++
++typedef enum _ScreenCastSourceType
++{
++  SCREEN_CAST_SOURCE_TYPE_MONITOR = 1,
++  SCREEN_CAST_SOURCE_TYPE_WINDOW = 2,
++  SCREEN_CAST_SOURCE_TYPE_VIRTUAL = 4,
++} ScreenCastSourceType;
++
++typedef enum _ScreenCastCursorMode
++{
++  SCREEN_CAST_CURSOR_MODE_NONE = 0,
++  SCREEN_CAST_CURSOR_MODE_HIDDEN = 1,
++  SCREEN_CAST_CURSOR_MODE_EMBEDDED = 2,
++  SCREEN_CAST_CURSOR_MODE_METADATA = 4,
++} ScreenCastCursorMode;
++
++typedef struct _ScreenCastSelection
++{
++  gboolean multiple;
++  guint32 source_types;
++  ScreenCastCursorMode cursor_mode;
++} ScreenCastSelection;
++
++typedef struct _MuffinMonitor
++{
++  char *connector;
++  char *label;
++  gboolean primary;
++  int x;
++  int y;
++  int width;
++  int height;
++} MuffinMonitor;
++
++typedef struct _PickerItem
++{
++  ScreenCastSourceType type;
++  guint32 id;
++  char *title;
++  char *subtitle;
++  char *connector;
++  guint64 window_id;
++  int x;
++  int y;
++  int width;
++  int height;
++} PickerItem;
++
++void picker_item_free (gpointer data);
++
++gboolean screen_cast_init (GDBusConnection *connection,
++                           GError **error);
+\ No newline at end of file
+diff --git a/src/screencast/screencastdialog.c b/src/screencast/screencastdialog.c
+new file mode 100644
+index 0000000..fb56726
+--- /dev/null
++++ b/src/screencast/screencastdialog.c
+@@ -0,0 +1,423 @@
++/*
++ * Copyright © 2026
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library. If not, see <http://www.gnu.org/licenses/>.
++ *
++ */
++
++#include "screencastdialog.h"
++
++#include <glib/gi18n.h>
++#include <pango/pango.h>
++
++struct _ScreenCastDialog
++{
++  GtkWidget *window;
++  GtkWidget *grid;
++  GPtrArray *check_buttons;
++  gboolean multiple;
++  ScreenCastDialogDoneFunc done_func;
++  gpointer done_user_data;
++  gboolean destroyed;
++};
++
++static void
++screencast_dialog_update_share_sensitive (ScreenCastDialog *dialog)
++{
++  GtkWidget *share_button;
++  gboolean any_selected = FALSE;
++  guint i;
++
++  if (dialog->destroyed)
++    return;
++
++  share_button = g_object_get_data (G_OBJECT (dialog->window), "share-button");
++  if (!share_button)
++    return;
++
++  for (i = 0; i < dialog->check_buttons->len; i++)
++    {
++      GtkWidget *check = g_ptr_array_index (dialog->check_buttons, i);
++
++      if (gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (check)))
++        {
++          any_selected = TRUE;
++          break;
++        }
++    }
++
++  gtk_widget_set_sensitive (share_button, any_selected);
++}
++
++static void
++on_check_toggled (GtkToggleButton *toggle,
++                  gpointer user_data)
++{
++  ScreenCastDialog *dialog = user_data;
++
++  if (!dialog->multiple)
++    {
++      guint i;
++
++      if (gtk_toggle_button_get_active (toggle))
++        {
++          for (i = 0; i < dialog->check_buttons->len; i++)
++            {
++              GtkWidget *check = g_ptr_array_index (dialog->check_buttons, i);
++
++              if (check != GTK_WIDGET (toggle))
++                gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (check), FALSE);
++            }
++        }
++      else
++        {
++          gboolean any_selected = FALSE;
++
++          for (i = 0; i < dialog->check_buttons->len; i++)
++            {
++              GtkWidget *check = g_ptr_array_index (dialog->check_buttons, i);
++
++              if (gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (check)))
++                {
++                  any_selected = TRUE;
++                  break;
++                }
++            }
++
++          if (!any_selected)
++            gtk_toggle_button_set_active (toggle, TRUE);
++        }
++    }
++
++  screencast_dialog_update_share_sensitive (dialog);
++}
++
++static void
++screencast_dialog_emit_done (ScreenCastDialog *dialog,
++                             gboolean accepted)
++{
++  GArray *selected_indices = NULL;
++
++  if (accepted)
++    {
++      guint i;
++
++      selected_indices = g_array_new (FALSE, FALSE, sizeof (guint));
++      for (i = 0; i < dialog->check_buttons->len; i++)
++        {
++          GtkWidget *check = g_ptr_array_index (dialog->check_buttons, i);
++
++          if (gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (check)))
++            {
++              guint selected_index = i;
++
++              g_array_append_val (selected_indices, selected_index);
++            }
++        }
++    }
++
++  if (dialog->done_func)
++    dialog->done_func (dialog, accepted, selected_indices, dialog->done_user_data);
++
++  if (selected_indices)
++    g_array_free (selected_indices, TRUE);
++}
++
++static void
++on_share_clicked (GtkButton *button,
++                  gpointer user_data)
++{
++  ScreenCastDialog *dialog = user_data;
++
++  screencast_dialog_emit_done (dialog, TRUE);
++  screencast_dialog_destroy (dialog);
++}
++
++static void
++on_cancel_clicked (GtkButton *button,
++                   gpointer user_data)
++{
++  ScreenCastDialog *dialog = user_data;
++
++  screencast_dialog_emit_done (dialog, FALSE);
++  screencast_dialog_destroy (dialog);
++}
++
++static gboolean
++on_window_delete_event (GtkWidget *widget,
++                        GdkEvent *event,
++                        gpointer user_data)
++{
++  ScreenCastDialog *dialog = user_data;
++
++  if (dialog->destroyed)
++    return TRUE;
++
++  screencast_dialog_emit_done (dialog, FALSE);
++  screencast_dialog_destroy (dialog);
++
++  return TRUE;
++}
++
++void
++screencast_dialog_destroy (ScreenCastDialog *dialog)
++{
++  if (dialog->destroyed)
++    return;
++
++  dialog->destroyed = TRUE;
++  gtk_widget_destroy (dialog->window);
++  g_ptr_array_free (dialog->check_buttons, TRUE);
++  g_free (dialog);
++}
++
++void
++screencast_dialog_set_done_func (ScreenCastDialog *dialog,
++                                 ScreenCastDialogDoneFunc func,
++                                 gpointer user_data)
++{
++  dialog->done_func = func;
++  dialog->done_user_data = user_data;
++}
++
++static GdkPixbuf *
++scale_to_fit (GdkPixbuf *pixbuf,
++              int max_width,
++              int max_height)
++{
++  int width = gdk_pixbuf_get_width (pixbuf);
++  int height = gdk_pixbuf_get_height (pixbuf);
++  double scale;
++
++  if (width <= 0 || height <= 0)
++    return NULL;
++
++  scale = MIN ((double) max_width / width, (double) max_height / height);
++
++  if (scale >= 1.0)
++    return (GdkPixbuf *) g_object_ref (pixbuf);
++
++  return gdk_pixbuf_scale_simple (pixbuf,
++                                  MAX (1, (int) (width * scale)),
++                                  MAX (1, (int) (height * scale)),
++                                  GDK_INTERP_BILINEAR);
++}
++
++static gboolean
++on_pointer_enter (GtkWidget *widget,
++                  GdkEventCrossing *event,
++                  gpointer user_data)
++{
++  GdkCursor *cursor;
++
++  cursor = gdk_cursor_new_from_name (gtk_widget_get_display (widget), "pointer");
++  if (cursor)
++    {
++      gdk_window_set_cursor (gtk_widget_get_window (widget), cursor);
++      g_object_unref (cursor);
++    }
++
++  return FALSE;
++}
++
++static gboolean
++on_pointer_leave (GtkWidget *widget,
++                  GdkEventCrossing *event,
++                  gpointer user_data)
++{
++  if (event->detail == GDK_NOTIFY_INFERIOR)
++    return FALSE;
++
++  gdk_window_set_cursor (gtk_widget_get_window (widget), NULL);
++
++  return FALSE;
++}
++
++static void
++install_pointer_cursor (GtkWidget *widget)
++{
++  gtk_widget_add_events (widget, GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK);
++  g_signal_connect (widget, "enter-notify-event", G_CALLBACK (on_pointer_enter), NULL);
++  g_signal_connect (widget, "leave-notify-event", G_CALLBACK (on_pointer_leave), NULL);
++}
++
++static GtkWidget *
++screencast_dialog_make_card (ScreenCastDialog *dialog,
++                             const char *title,
++                             const char *subtitle,
++                             GdkPixbuf *preview)
++{
++  GtkWidget *check;
++  GtkWidget *card;
++  GtkWidget *title_label;
++
++  check = gtk_toggle_button_new ();
++  gtk_widget_set_size_request (check, 256, -1);
++  install_pointer_cursor (check);
++
++  card = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
++  gtk_widget_set_margin_start (card, 8);
++  gtk_widget_set_margin_end (card, 8);
++  gtk_widget_set_margin_top (card, 8);
++  gtk_widget_set_margin_bottom (card, 8);
++  gtk_container_add (GTK_CONTAINER (check), card);
++
++  if (preview)
++    {
++      GdkPixbuf *scaled;
++      GtkWidget *image;
++
++      scaled = scale_to_fit (preview, 240, 150);
++      if (scaled)
++        {
++          image = gtk_image_new_from_pixbuf (scaled);
++          gtk_widget_set_halign (image, GTK_ALIGN_CENTER);
++          gtk_box_pack_start (GTK_BOX (card), image, FALSE, FALSE, 0);
++          g_object_unref (scaled);
++        }
++    }
++
++  title_label = gtk_label_new (title);
++  gtk_label_set_xalign (GTK_LABEL (title_label), 0.5);
++  gtk_label_set_justify (GTK_LABEL (title_label), GTK_JUSTIFY_CENTER);
++  gtk_label_set_line_wrap (GTK_LABEL (title_label), TRUE);
++  gtk_label_set_max_width_chars (GTK_LABEL (title_label), 24);
++  gtk_label_set_ellipsize (GTK_LABEL (title_label), PANGO_ELLIPSIZE_END);
++  gtk_box_pack_start (GTK_BOX (card), title_label, FALSE, FALSE, 0);
++
++  if (subtitle && subtitle[0])
++    {
++      GtkWidget *subtitle_label;
++
++      subtitle_label = gtk_label_new (subtitle);
++      gtk_label_set_xalign (GTK_LABEL (subtitle_label), 0.5);
++      gtk_widget_set_opacity (subtitle_label, 0.7);
++      gtk_box_pack_start (GTK_BOX (card), subtitle_label, FALSE, FALSE, 0);
++    }
++
++  g_signal_connect (check, "toggled", G_CALLBACK (on_check_toggled), dialog);
++  g_ptr_array_add (dialog->check_buttons, check);
++
++  return check;
++}
++
++void
++screencast_dialog_add_item (ScreenCastDialog *dialog,
++                            const char *title,
++                            const char *subtitle,
++                            GdkPixbuf *preview)
++{
++  GtkWidget *card;
++  GtkWidget *child;
++
++  card = screencast_dialog_make_card (dialog, title, subtitle, preview);
++  child = gtk_flow_box_child_new ();
++  gtk_container_add (GTK_CONTAINER (child), card);
++  gtk_flow_box_insert (GTK_FLOW_BOX (dialog->grid), child, -1);
++}
++
++void
++screencast_dialog_set_action_label (ScreenCastDialog *dialog,
++                                    const char *label)
++{
++  GtkWidget *share_button;
++
++  share_button = g_object_get_data (G_OBJECT (dialog->window), "share-button");
++  if (share_button)
++    gtk_button_set_label (GTK_BUTTON (share_button), label);
++}
++
++void
++screencast_dialog_present (ScreenCastDialog *dialog)
++{
++  gtk_widget_show_all (dialog->window);
++  gtk_window_present (GTK_WINDOW (dialog->window));
++}
++
++ScreenCastDialog *
++screencast_dialog_new (const char *heading,
++                       gboolean multiple)
++{
++  ScreenCastDialog *dialog;
++  GtkWidget *content_box;
++  GtkWidget *heading_label;
++  GtkWidget *scrolled_window;
++  GtkWidget *button_box;
++  GtkWidget *cancel_button;
++  GtkWidget *share_button;
++
++  dialog = g_new0 (ScreenCastDialog, 1);
++  dialog->check_buttons = g_ptr_array_new ();
++  dialog->multiple = multiple;
++
++  dialog->window = gtk_window_new (GTK_WINDOW_TOPLEVEL);
++  gtk_window_set_title (GTK_WINDOW (dialog->window), _("Record Screen"));
++  gtk_window_set_default_size (GTK_WINDOW (dialog->window), 760, 600);
++  gtk_window_set_modal (GTK_WINDOW (dialog->window), TRUE);
++  gtk_window_set_position (GTK_WINDOW (dialog->window), GTK_WIN_POS_CENTER);
++
++  g_signal_connect (dialog->window, "delete-event",
++                    G_CALLBACK (on_window_delete_event), dialog);
++
++  content_box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 12);
++  gtk_widget_set_margin_start (content_box, 16);
++  gtk_widget_set_margin_end (content_box, 16);
++  gtk_widget_set_margin_top (content_box, 16);
++  gtk_widget_set_margin_bottom (content_box, 16);
++  gtk_container_add (GTK_CONTAINER (dialog->window), content_box);
++
++  heading_label = gtk_label_new (heading);
++  gtk_label_set_xalign (GTK_LABEL (heading_label), 0.0);
++  gtk_label_set_line_wrap (GTK_LABEL (heading_label), TRUE);
++  PangoAttrList *attrs = pango_attr_list_new ();
++  pango_attr_list_insert (attrs, pango_attr_weight_new (PANGO_WEIGHT_BOLD));
++  pango_attr_list_insert (attrs, pango_attr_scale_new (1.2));
++  gtk_label_set_attributes (GTK_LABEL (heading_label), attrs);
++  pango_attr_list_unref (attrs);
++  gtk_box_pack_start (GTK_BOX (content_box), heading_label, FALSE, FALSE, 0);
++
++  scrolled_window = gtk_scrolled_window_new (NULL, NULL);
++  gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (scrolled_window),
++                                  GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
++  gtk_widget_set_vexpand (scrolled_window, TRUE);
++  gtk_box_pack_start (GTK_BOX (content_box), scrolled_window, TRUE, TRUE, 0);
++
++  dialog->grid = gtk_flow_box_new ();
++  gtk_flow_box_set_selection_mode (GTK_FLOW_BOX (dialog->grid), GTK_SELECTION_NONE);
++  gtk_flow_box_set_homogeneous (GTK_FLOW_BOX (dialog->grid), TRUE);
++  gtk_flow_box_set_min_children_per_line (GTK_FLOW_BOX (dialog->grid), 1);
++  gtk_flow_box_set_column_spacing (GTK_FLOW_BOX (dialog->grid), 12);
++  gtk_flow_box_set_row_spacing (GTK_FLOW_BOX (dialog->grid), 12);
++  gtk_widget_set_valign (dialog->grid, GTK_ALIGN_START);
++  gtk_container_add (GTK_CONTAINER (scrolled_window), dialog->grid);
++
++  button_box = gtk_button_box_new (GTK_ORIENTATION_HORIZONTAL);
++  gtk_button_box_set_layout (GTK_BUTTON_BOX (button_box), GTK_BUTTONBOX_END);
++  gtk_box_pack_start (GTK_BOX (content_box), button_box, FALSE, FALSE, 0);
++
++  cancel_button = gtk_button_new_with_label (_("Cancel"));
++  install_pointer_cursor (cancel_button);
++  gtk_box_pack_start (GTK_BOX (button_box), cancel_button, FALSE, FALSE, 0);
++  g_signal_connect (cancel_button, "clicked", G_CALLBACK (on_cancel_clicked), dialog);
++
++  share_button = gtk_button_new_with_label (_("Share"));
++  gtk_widget_set_sensitive (share_button, FALSE);
++  gtk_widget_set_margin_start (share_button, 12);
++  install_pointer_cursor (share_button);
++  g_object_set_data (G_OBJECT (dialog->window), "share-button", share_button);
++  gtk_box_pack_start (GTK_BOX (button_box), share_button, FALSE, FALSE, 0);
++  g_signal_connect (share_button, "clicked", G_CALLBACK (on_share_clicked), dialog);
++
++  return dialog;
++}
+\ No newline at end of file
+diff --git a/src/screencast/screencastdialog.h b/src/screencast/screencastdialog.h
+new file mode 100644
+index 0000000..c116c89
+--- /dev/null
++++ b/src/screencast/screencastdialog.h
+@@ -0,0 +1,47 @@
++/*
++ * Copyright © 2026
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library. If not, see <http://www.gnu.org/licenses/>.
++ *
++ */
++
++#pragma once
++
++#include <gtk/gtk.h>
++
++typedef struct _ScreenCastDialog ScreenCastDialog;
++
++typedef void (*ScreenCastDialogDoneFunc) (ScreenCastDialog *dialog,
++                                          gboolean accepted,
++                                          GArray *selected_indices,
++                                          gpointer user_data);
++
++ScreenCastDialog *screencast_dialog_new (const char *heading,
++                                         gboolean multiple);
++
++void screencast_dialog_add_item (ScreenCastDialog *dialog,
++                                 const char *title,
++                                 const char *subtitle,
++                                 GdkPixbuf *preview);
++
++void screencast_dialog_set_action_label (ScreenCastDialog *dialog,
++                                         const char *label);
++
++void screencast_dialog_set_done_func (ScreenCastDialog *dialog,
++                                      ScreenCastDialogDoneFunc func,
++                                      gpointer user_data);
++
++void screencast_dialog_present (ScreenCastDialog *dialog);
++
++void screencast_dialog_destroy (ScreenCastDialog *dialog);
+\ No newline at end of file
+diff --git a/src/xdg-desktop-portal-xapp.c b/src/xdg-desktop-portal-xapp.c
+index 50d0e47..40a1b5f 100644
+--- a/src/xdg-desktop-portal-xapp.c
++++ b/src/xdg-desktop-portal-xapp.c
+@@ -48,6 +48,7 @@
+ #include "inhibit.h"
+ #include "lockdown.h"
+ #include "request.h"
++#include "screencast/screencast.h"
+ #include "screenshot.h"
+ #include "settings.h"
+ #include "wallpaper.h"
+@@ -125,6 +126,12 @@ on_bus_acquired (GDBusConnection *connection,
+       g_clear_error (&error);
+     }
+ 
++  if (CINNAMON_MODE && !screen_cast_init (connection, &error))
++    {
++      g_warning ("error: %s\n", error->message);
++      g_clear_error (&error);
++    }
++
+   if (!inhibit_init (connection, &error))
+     {
+       g_warning ("error: %s\n", error->message);
+-- 
+2.53.0
+

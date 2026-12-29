@@ -1,0 +1,25 @@
+From 5de02a79c4a378826c4300011d64bd0d6f5547d4 Mon Sep 17 00:00:00 2001
+From: WerIstLuka <WerIstLuka@gmail.com>
+Date: Tue, 29 Dec 2026 01:01:14 +0100
+Subject: [PATCH] true
+
+---
+ debian/rules | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/rules b/rules
+index e023d03..ee82443 100755
+--- a/debian/rules
++++ b/debian/rules
+@@ -11,7 +11,7 @@ export DPKG_GENSYMBOLS_CHECK_LEVEL = 2
+ 
+ CONFFLAGS = \
+ 	-Dprofiler=false \
+-	-Dremote_desktop=false
++	-Dremote_desktop=true
+ 
+ ifeq ($(DEB_HOST_ARCH_OS),linux)
+ CONFFLAGS += \
+-- 
+2.53.0
+

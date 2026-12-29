@@ -1,0 +1,166 @@
+From 5746234ceb4c6130941546fe99db171d070b789b Mon Sep 17 00:00:00 2001
+From: IrishBruse <econn50@outlook.com>
+Date: Sun, 11 Oct 2026 01:40:42 +0100
+Subject: [PATCH 4/5] Present the screencast picker before all previews load
+
+The picker waited for a screenshot of every source before showing.
+Each capture is a blocking Cinnamon eval, so the dialog opened very
+slowly with many windows.
+
+The picker now shows once the first 4 previews are ready. The rest
+load in the background. Cards reserve a fixed 240x150 placeholder so
+the grid does not shift when previews arrive.
+---
+ src/screencast/screencast.c       | 28 ++++++++++++++++++++++---
+ src/screencast/screencastdialog.c | 34 +++++++++++++++----------------
+ 2 files changed, 42 insertions(+), 20 deletions(-)
+
+diff --git a/src/screencast/screencast.c b/src/screencast/screencast.c
+index 5217be0..f892c89 100644
+--- a/src/screencast/screencast.c
++++ b/src/screencast/screencast.c
+@@ -41,6 +41,8 @@
+   "w.get_window_type() !== 1 && w.get_window_type() !== 2)." \
+   "map(w => [String(w.get_id()), w.get_title() || '', w.get_wm_class() || ''])"
+ 
++#define ITEMS_PRESENT_AFTER 4
++
+ typedef enum _ScreenCastDisplayRotation
+ {
+   SCREEN_CAST_DISPLAY_ROTATION_NONE,
+@@ -513,6 +515,7 @@ typedef struct _StartOperation
+   char *preview_dir;
+   guint preview_idle_id;
+   guint preview_index;
++  gboolean presented;
+   gboolean completed;
+ } StartOperation;
+ 
+@@ -830,6 +833,19 @@ capture_preview (PickerItem *item,
+   return gdk_pixbuf_new_from_file (path, &error);
+ }
+ 
++static void
++maybe_present_dialog (StartOperation *op)
++{
++  if (op->presented || !op->dialog)
++    return;
++
++  if (op->preview_index >= ITEMS_PRESENT_AFTER || op->preview_index >= op->items->len)
++    {
++      op->presented = TRUE;
++      screencast_dialog_present (op->dialog);
++    }
++}
++
+ static gboolean
+ on_preview_idle (gpointer user_data)
+ {
+@@ -848,13 +864,17 @@ on_preview_idle (gpointer user_data)
+       screencast_dialog_set_item_preview (op->dialog, op->preview_index, preview);
+       op->preview_index++;
+ 
+-      return G_SOURCE_CONTINUE;
++      maybe_present_dialog (op);
++
++      if (op->preview_index >= op->items->len)
++        op->preview_idle_id = 0;
++
++      return op->preview_idle_id ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+     }
+ 
+   op->preview_idle_id = 0;
+ 
+-  if (op->dialog)
+-    screencast_dialog_present (op->dialog);
++  maybe_present_dialog (op);
+ 
+   return G_SOURCE_REMOVE;
+ }
+@@ -966,6 +986,8 @@ handle_start (XdpImplScreenCast *object,
+ 
+   if (op->preview_dir)
+     op->preview_idle_id = g_idle_add (on_preview_idle, op);
++  else
++    screencast_dialog_present (op->dialog);
+ 
+   return TRUE;
+ }
+diff --git a/src/screencast/screencastdialog.c b/src/screencast/screencastdialog.c
+index b0d77cf..e994596 100644
+--- a/src/screencast/screencastdialog.c
++++ b/src/screencast/screencastdialog.c
+@@ -205,26 +205,21 @@ scale_to_fit (GdkPixbuf *pixbuf,
+                                   GDK_INTERP_BILINEAR);
+ }
+ 
+-static GtkWidget *
+-add_preview_to_card (GtkWidget *card,
+-                     GdkPixbuf *preview)
++static void
++set_preview_image (GtkWidget *image,
++                   GdkPixbuf *preview)
+ {
+   GdkPixbuf *scaled;
+-  GtkWidget *image;
+ 
+   if (!preview)
+-    return NULL;
++    return;
+ 
+   scaled = scale_to_fit (preview, 240, 150);
+   if (!scaled)
+-    return NULL;
++    return;
+ 
+-  image = gtk_image_new_from_pixbuf (scaled);
+-  gtk_widget_set_halign (image, GTK_ALIGN_CENTER);
+-  gtk_box_pack_start (GTK_BOX (card), image, FALSE, FALSE, 0);
++  gtk_image_set_from_pixbuf (GTK_IMAGE (image), scaled);
+   g_object_unref (scaled);
+-
+-  return image;
+ }
+ 
+ static gboolean
+@@ -273,6 +268,7 @@ screencast_dialog_make_card (ScreenCastDialog *dialog,
+   GtkWidget *check;
+   GtkWidget *card;
+   GtkWidget *title_label;
++  GtkWidget *image;
+ 
+   check = gtk_toggle_button_new ();
+   gtk_widget_set_size_request (check, 256, -1);
+@@ -286,6 +282,13 @@ screencast_dialog_make_card (ScreenCastDialog *dialog,
+   gtk_container_add (GTK_CONTAINER (check), card);
+   g_object_set_data (G_OBJECT (check), "card", card);
+ 
++  image = gtk_image_new ();
++  gtk_widget_set_size_request (image, 240, 150);
++  g_object_set_data (G_OBJECT (check), "preview-image", image);
++  gtk_widget_set_halign (image, GTK_ALIGN_CENTER);
++  gtk_widget_set_valign (image, GTK_ALIGN_CENTER);
++  gtk_box_pack_start (GTK_BOX (card), image, FALSE, FALSE, 0);
++
+   title_label = gtk_label_new (title);
+   gtk_label_set_xalign (GTK_LABEL (title_label), 0.5);
+   gtk_label_set_justify (GTK_LABEL (title_label), GTK_JUSTIFY_CENTER);
+@@ -341,12 +344,9 @@ screencast_dialog_set_item_preview (ScreenCastDialog *dialog,
+   if (!card)
+     return;
+ 
+-  image = add_preview_to_card (card, preview);
+-  if (!image)
+-    return;
+-
+-  gtk_box_reorder_child (GTK_BOX (card), image, 0);
+-  gtk_widget_show (image);
++  image = g_object_get_data (G_OBJECT (check), "preview-image");
++  if (image)
++    set_preview_image (image, preview);
+ }
+ 
+ void
+-- 
+2.53.0
+

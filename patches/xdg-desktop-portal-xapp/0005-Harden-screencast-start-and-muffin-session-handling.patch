@@ -1,0 +1,536 @@
+From 89e39cd78a9e8e976ca49b23bd83d64620139557 Mon Sep 17 00:00:00 2001
+From: IrishBruse <econn50@outlook.com>
+Date: Sun, 11 Oct 2026 01:59:11 +0100
+Subject: [PATCH 5/5] Harden screencast start and muffin session handling
+
+- Defer the muffin session start until the picker dialog closes.
+- Read stream parameters when the PipeWire node is added.
+- Abort the muffin session on start failure and handle unknown cursor modes.
+- Check the session type in handle_start and handle_select_sources.
+- Hide the picker window when it is done.
+- Mark the cursor mode label for translation and update POTFILES.in.
+---
+ src/screencast/muffinscreencast.c |  67 +++++++++---
+ src/screencast/muffinscreencast.h |   2 +
+ src/screencast/screencast.c       | 174 +++++++++++++++++++++++-------
+ src/screencast/screencastdialog.c |   2 +
+ 5 files changed, 190 insertions(+), 56 deletions(-)
+
+diff --git a/src/screencast/muffinscreencast.c b/src/screencast/muffinscreencast.c
+index d65fd2d..33f32bf 100644
+--- a/src/screencast/muffinscreencast.c
++++ b/src/screencast/muffinscreencast.c
+@@ -67,6 +67,26 @@ typedef struct _MuffinScreenCastStreamClass
+   GObjectClass parent_class;
+ } MuffinScreenCastStreamClass;
+ 
++static void
++read_parameters (MuffinScreenCastStream *stream)
++{
++  GVariant *parameters;
++
++  parameters = org_cinnamon_muffin_screen_cast_stream_get_parameters (stream->proxy);
++  if (!parameters)
++    {
++      g_warning ("Screen cast stream %s missing parameters", stream->path);
++      return;
++    }
++
++  if (g_variant_lookup (parameters, "position", "(ii)",
++                        &stream->x, &stream->y))
++    stream->has_position = TRUE;
++  if (g_variant_lookup (parameters, "size", "(ii)",
++                        &stream->width, &stream->height))
++    stream->has_size = TRUE;
++}
++
+ typedef struct _MuffinScreenCastSession
+ {
+   GObject parent;
+@@ -123,9 +143,15 @@ on_pipewire_stream_added (OrgCinnamonMuffinScreenCastStream *stream_proxy,
+                           guint arg_node_id,
+                           MuffinScreenCastStream *stream)
+ {
++  if (stream->pipewire_node_id != 0 ||
++      stream->session->n_needed_stream_node_ids == 0)
++    return;
++
+   stream->pipewire_node_id = arg_node_id;
++  read_parameters (stream);
+ 
+   stream->session->n_needed_stream_node_ids--;
++
+   if (stream->session->n_needed_stream_node_ids == 0)
+     g_signal_emit (stream->session, session_signals[SESSION_SIGNAL_READY], 0);
+ }
+@@ -196,7 +222,8 @@ cursor_mode_to_muffin_cursor_mode (ScreenCastCursorMode cursor_mode)
+     case SCREEN_CAST_CURSOR_MODE_METADATA:
+       return MUFFIN_CURSOR_MODE_METADATA;
+     default:
+-      g_assert_not_reached ();
++      g_warning ("Unknown cursor mode %u, using hidden", (guint) cursor_mode);
++      return MUFFIN_CURSOR_MODE_HIDDEN;
+     }
+ }
+ 
+@@ -222,7 +249,6 @@ muffin_screen_cast_session_add_stream (MuffinScreenCastSession *session,
+   GDBusConnection *connection;
+   OrgCinnamonMuffinScreenCastStream *stream_proxy;
+   MuffinScreenCastStream *stream;
+-  GVariant *parameters;
+ 
+   connection = g_dbus_proxy_get_connection (G_DBUS_PROXY (session->proxy));
+   stream_proxy =
+@@ -242,26 +268,13 @@ muffin_screen_cast_session_add_stream (MuffinScreenCastSession *session,
+   stream->proxy = stream_proxy;
+   stream->id = id;
+ 
+-  parameters = org_cinnamon_muffin_screen_cast_stream_get_parameters (stream->proxy);
+-  if (parameters)
+-    {
+-      if (g_variant_lookup (parameters, "position", "(ii)",
+-                            &stream->x, &stream->y))
+-        stream->has_position = TRUE;
+-      if (g_variant_lookup (parameters, "size", "(ii)",
+-                            &stream->width, &stream->height))
+-        stream->has_size = TRUE;
+-    }
+-  else
+-    {
+-      g_warning ("Screen cast stream %s missing parameters", stream->path);
+-    }
++  read_parameters (stream);
+ 
+   g_signal_connect (stream_proxy, "pipewire-stream-added",
+                     G_CALLBACK (on_pipewire_stream_added),
+                     stream);
+ 
+-  session->streams = g_list_prepend (session->streams, stream);
++  session->streams = g_list_append (session->streams, stream);
+   session->n_needed_stream_node_ids++;
+ 
+   return TRUE;
+@@ -329,6 +342,19 @@ muffin_screen_cast_session_record_monitor (MuffinScreenCastSession *session,
+                                                 error);
+ }
+ 
++void
++muffin_screen_cast_session_abort (MuffinScreenCastSession *session)
++{
++  g_autoptr(GError) error = NULL;
++
++  if (!session)
++    return;
++
++  if (!muffin_screen_cast_session_stop (session, &error))
++    g_warning ("Failed to stop muffin screencast session: %s",
++               error->message);
++}
++
+ gboolean
+ muffin_screen_cast_session_stop (MuffinScreenCastSession *session,
+                                  GError **error)
+@@ -423,6 +449,13 @@ muffin_screen_cast_create_session (MuffinScreenCast *screen_cast,
+   OrgCinnamonMuffinScreenCastSession *session_proxy;
+   MuffinScreenCastSession *session;
+ 
++  if (!screen_cast->proxy)
++    {
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
++                   "Muffin ScreenCast is not available");
++      return NULL;
++    }
++
+   g_variant_builder_init (&properties_builder, G_VARIANT_TYPE_VARDICT);
+   properties = g_variant_builder_end (&properties_builder);
+   if (!org_cinnamon_muffin_screen_cast_call_create_session_sync (screen_cast->proxy,
+diff --git a/src/screencast/muffinscreencast.h b/src/screencast/muffinscreencast.h
+index f809046..653c98e 100644
+--- a/src/screencast/muffinscreencast.h
++++ b/src/screencast/muffinscreencast.h
+@@ -50,5 +50,7 @@ gboolean muffin_screen_cast_session_start (MuffinScreenCastSession *session,
+ gboolean muffin_screen_cast_session_stop (MuffinScreenCastSession *session,
+                                           GError **error);
+ 
++void muffin_screen_cast_session_abort (MuffinScreenCastSession *session);
++
+ void muffin_screen_cast_session_add_stream_properties (MuffinScreenCastSession *session,
+                                                        GVariantBuilder *streams_builder);
+diff --git a/src/screencast/screencast.c b/src/screencast/screencast.c
+index f892c89..f184553 100644
+--- a/src/screencast/screencast.c
++++ b/src/screencast/screencast.c
+@@ -425,6 +425,7 @@ typedef struct _ScreenCastSession
+   ScreenCastSelection selection;
+   MuffinScreenCastSession *muffin_session;
+   gboolean started;
++  gboolean start_pending;
+ } ScreenCastSession;
+ 
+ typedef struct _ScreenCastSessionClass
+@@ -515,15 +516,28 @@ typedef struct _StartOperation
+   char *preview_dir;
+   guint preview_idle_id;
+   guint preview_index;
++  guint defer_id;
++  GArray *selected_indices;
++  int busy_count;
+   gboolean presented;
+   gboolean completed;
++  gboolean finished_pending;
+ } StartOperation;
+ 
+ static void
+ start_operation_free (StartOperation *op)
+ {
+   if (op->preview_idle_id)
+-    g_source_remove (op->preview_idle_id);
++    {
++      g_source_remove (op->preview_idle_id);
++      op->preview_idle_id = 0;
++    }
++
++  if (op->defer_id)
++    {
++      g_source_remove (op->defer_id);
++      op->defer_id = 0;
++    }
+ 
+   if (op->preview_dir)
+     {
+@@ -543,6 +557,12 @@ start_operation_free (StartOperation *op)
+       op->dialog = NULL;
+     }
+ 
++  if (op->selected_indices)
++    {
++      g_array_free (op->selected_indices, TRUE);
++      op->selected_indices = NULL;
++    }
++
+   g_clear_pointer (&op->items, g_ptr_array_unref);
+   g_clear_object (&op->session);
+ 
+@@ -562,6 +582,7 @@ start_operation_complete (StartOperation *op,
+     }
+ 
+   op->completed = TRUE;
++  op->session->start_pending = FALSE;
+ 
+   if (op->request->exported)
+     request_unexport (op->request);
+@@ -574,9 +595,34 @@ start_operation_complete (StartOperation *op,
+                                        response,
+                                        results);
+ 
++  if (op->busy_count > 0)
++    {
++      op->finished_pending = TRUE;
++      return;
++    }
++
+   start_operation_free (op);
+ }
+ 
++static void
++start_operation_busy_enter (StartOperation *op)
++{
++  op->busy_count++;
++}
++
++static gboolean
++start_operation_busy_leave (StartOperation *op)
++{
++  op->busy_count--;
++
++  if (op->busy_count > 0 || !op->finished_pending)
++    return TRUE;
++
++  start_operation_free (op);
++
++  return FALSE;
++}
++
+ static void
+ start_operation_fail (StartOperation *op,
+                       const char *message)
+@@ -665,8 +711,11 @@ start_muffin_session (StartOperation *op,
+   g_autoptr(GError) error = NULL;
+   g_autoptr(GPtrArray) selections = NULL;
+   MuffinScreenCastSession *muffin_session;
++  gboolean alive = TRUE;
+   guint i;
+ 
++  start_operation_busy_enter (op);
++
+   selections = g_ptr_array_new_with_free_func (NULL);
+   for (i = 0; i < selected_indices->len; i++)
+     {
+@@ -679,7 +728,7 @@ start_muffin_session (StartOperation *op,
+   if (selections->len == 0)
+     {
+       start_operation_fail (op, "No source selected");
+-      return FALSE;
++      goto out;
+     }
+ 
+   muffin_session = muffin_screen_cast_create_session (muffin_screen_cast,
+@@ -687,9 +736,17 @@ start_muffin_session (StartOperation *op,
+   if (!muffin_session)
+     {
+       start_operation_fail (op, error->message);
+-      return FALSE;
++      goto out;
+     }
+ 
++  op->muffin_session = muffin_session;
++  op->session->muffin_session = g_object_ref (muffin_session);
++
++  g_signal_connect (muffin_session, "ready",
++                    G_CALLBACK (on_muffin_session_ready), op);
++  g_signal_connect (muffin_session, "closed",
++                    G_CALLBACK (on_muffin_session_closed_during_start), op);
++
+   for (i = 0; i < selections->len; i++)
+     {
+       PickerItem *selection;
+@@ -712,28 +769,41 @@ start_muffin_session (StartOperation *op,
+ 
+       if (!recorded)
+         {
+-          g_clear_object (&muffin_session);
++          g_signal_handlers_disconnect_by_data (muffin_session, op);
++          muffin_screen_cast_session_abort (muffin_session);
++          g_clear_pointer ((GObject **) &op->muffin_session, g_object_unref);
++          g_clear_pointer ((GObject **) &op->session->muffin_session, g_object_unref);
+           start_operation_fail (op, error->message);
+-          return FALSE;
++          goto out;
+         }
+     }
+ 
+   if (!muffin_screen_cast_session_start (muffin_session, &error))
+     {
+-      g_clear_object (&muffin_session);
++      g_signal_handlers_disconnect_by_data (muffin_session, op);
++      muffin_screen_cast_session_abort (muffin_session);
++      g_clear_pointer ((GObject **) &op->muffin_session, g_object_unref);
++      g_clear_pointer ((GObject **) &op->session->muffin_session, g_object_unref);
+       start_operation_fail (op, error->message);
+-      return FALSE;
++      goto out;
+     }
++out:
++  alive = start_operation_busy_leave (op);
+ 
+-  op->muffin_session = muffin_session;
+-  op->session->muffin_session = g_object_ref (muffin_session);
++  return alive;
++}
+ 
+-  g_signal_connect (op->muffin_session, "ready",
+-                    G_CALLBACK (on_muffin_session_ready), op);
+-  g_signal_connect (op->muffin_session, "closed",
+-                    G_CALLBACK (on_muffin_session_closed_during_start), op);
++static gboolean
++start_muffin_session_timeout (gpointer user_data)
++{
++  StartOperation *op = user_data;
++  GArray *indices = g_steal_pointer (&op->selected_indices);
+ 
+-  return TRUE;
++  op->defer_id = 0;
++  start_muffin_session (op, indices);
++  g_array_free (indices, TRUE);
++
++  return G_SOURCE_REMOVE;
+ }
+ 
+ static void
+@@ -743,6 +813,7 @@ on_dialog_done (ScreenCastDialog *dialog,
+                 gpointer user_data)
+ {
+   StartOperation *op = user_data;
++  guint i;
+ 
+   if (op->completed)
+     return;
+@@ -755,7 +826,13 @@ on_dialog_done (ScreenCastDialog *dialog,
+       return;
+     }
+ 
+-  start_muffin_session (op, selected_indices);
++  op->selected_indices = g_array_new (FALSE, FALSE, sizeof (guint));
++  for (i = 0; i < selected_indices->len; i++)
++    g_array_append_val (op->selected_indices,
++                        g_array_index (selected_indices, guint, i));
++
++  op->session->start_pending = TRUE;
++  op->defer_id = g_timeout_add (100, start_muffin_session_timeout, op);
+ }
+ 
+ static gboolean
+@@ -780,6 +857,7 @@ capture_preview (PickerItem *item,
+   g_autoptr(GError) error = NULL;
+   g_autofree char *script = NULL;
+   g_autofree char *response = NULL;
++  g_autoptr(GdkPixbuf) pixbuf = NULL;
+   gboolean success = FALSE;
+ 
+   if (!cinnamon)
+@@ -827,10 +905,20 @@ capture_preview (PickerItem *item,
+       return NULL;
+     }
+ 
++  if (!success)
++    {
++      g_warning ("Cinnamon Eval failed to capture preview");
++      return NULL;
++    }
++
+   if (!g_file_test (path, G_FILE_TEST_EXISTS))
+     return NULL;
+ 
+-  return gdk_pixbuf_new_from_file (path, &error);
++  pixbuf = gdk_pixbuf_new_from_file (path, &error);
++  if (!pixbuf)
++    g_warning ("Failed to load preview %s: %s", path, error->message);
++
++  return g_steal_pointer (&pixbuf);
+ }
+ 
+ static void
+@@ -853,6 +941,9 @@ on_preview_idle (gpointer user_data)
+   PickerItem *item;
+   g_autoptr(GdkPixbuf) preview = NULL;
+   g_autofree char *path = NULL;
++  gboolean keep_going = FALSE;
++
++  start_operation_busy_enter (op);
+ 
+   if (op->dialog && op->preview_index < op->items->len)
+     {
+@@ -861,22 +952,26 @@ on_preview_idle (gpointer user_data)
+       preview = capture_preview (item, path);
+       g_remove (path);
+ 
+-      screencast_dialog_set_item_preview (op->dialog, op->preview_index, preview);
++      if (op->dialog)
++        screencast_dialog_set_item_preview (op->dialog, op->preview_index, preview);
+       op->preview_index++;
+ 
+       maybe_present_dialog (op);
+ 
+-      if (op->preview_index >= op->items->len)
+-        op->preview_idle_id = 0;
+-
+-      return op->preview_idle_id ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
++      keep_going = op->preview_index < op->items->len;
++    }
++  else
++    {
++      maybe_present_dialog (op);
+     }
+ 
+-  op->preview_idle_id = 0;
++  if (!start_operation_busy_leave (op))
++    return G_SOURCE_REMOVE;
+ 
+-  maybe_present_dialog (op);
++  if (!keep_going)
++    op->preview_idle_id = 0;
+ 
+-  return G_SOURCE_REMOVE;
++  return keep_going ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+ }
+ 
+ static gboolean
+@@ -898,7 +993,8 @@ handle_start (XdpImplScreenCast *object,
+   connection = g_dbus_method_invocation_get_connection (invocation);
+ 
+   session = (ScreenCastSession *)lookup_session (arg_session_handle);
+-  if (!session)
++  if (!session ||
++      !G_TYPE_CHECK_INSTANCE_TYPE (session, screencast_session_get_type ()))
+     {
+       g_warning ("No session found for %s", arg_session_handle);
+       xdp_impl_screen_cast_complete_start (object, invocation, 2,
+@@ -906,7 +1002,7 @@ handle_start (XdpImplScreenCast *object,
+       return TRUE;
+     }
+ 
+-  if (session->started)
++  if (session->started || session->start_pending)
+     {
+       g_warning ("Session already started");
+       xdp_impl_screen_cast_complete_start (object, invocation, 2,
+@@ -938,7 +1034,7 @@ handle_start (XdpImplScreenCast *object,
+           item->subtitle = g_strdup_printf ("%d×%d%s",
+                                             monitor->rect.width,
+                                             monitor->rect.height,
+-                                            monitor->primary ? "  (Primary)" : "");
++                                            monitor->primary ? _("  (Primary)") : "");
+           item->connector = g_strdup (monitor->connector);
+           item->rect = monitor->rect;
+           g_ptr_array_add (op->items, item);
+@@ -1008,7 +1104,8 @@ handle_select_sources (XdpImplScreenCast *object,
+   g_debug ("Got new SelectSources request");
+ 
+   session = (ScreenCastSession *)lookup_session (arg_session_handle);
+-  if (!session)
++  if (!session ||
++      !G_TYPE_CHECK_INSTANCE_TYPE (session, screencast_session_get_type ()))
+     {
+       g_warning ("No session found for %s", arg_session_handle);
+       xdp_impl_screen_cast_complete_select_sources (object, invocation, 2,
+@@ -1081,6 +1178,17 @@ screen_cast_init (GDBusConnection *bus,
+ {
+   GDBusInterfaceSkeleton *helper;
+ 
++  cinnamon = org_cinnamon_proxy_new_sync (bus,
++                                          G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START,
++                                          "org.Cinnamon",
++                                          "/org/Cinnamon",
++                                          NULL,
++                                          error);
++  if (!cinnamon)
++    return FALSE;
++
++  muffin_screen_cast = muffin_screen_cast_new (bus);
++
+   helper = G_DBUS_INTERFACE_SKELETON (xdp_impl_screen_cast_skeleton_new ());
+ 
+   g_object_set (helper,
+@@ -1106,16 +1214,6 @@ screen_cast_init (GDBusConnection *bus,
+                                          error))
+     return FALSE;
+ 
+-  muffin_screen_cast = muffin_screen_cast_new (bus);
+-  cinnamon = org_cinnamon_proxy_new_sync (bus,
+-                                          G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START,
+-                                          "org.Cinnamon",
+-                                          "/org/Cinnamon",
+-                                          NULL,
+-                                          error);
+-  if (!cinnamon)
+-    return FALSE;
+-
+   g_debug ("providing %s", g_dbus_interface_skeleton_get_info (helper)->name);
+ 
+   return TRUE;
+diff --git a/src/screencast/screencastdialog.c b/src/screencast/screencastdialog.c
+index e994596..3e584ab 100644
+--- a/src/screencast/screencastdialog.c
++++ b/src/screencast/screencastdialog.c
+@@ -100,6 +100,8 @@ screencast_dialog_emit_done (ScreenCastDialog *dialog,
+ {
+   GArray *selected_indices = NULL;
+ 
++  gtk_widget_hide (dialog->window);
++
+   if (accepted)
+     {
+       guint i;
+-- 
+2.53.0
+
