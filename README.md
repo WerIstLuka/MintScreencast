@@ -6,11 +6,15 @@ These packages come with ABSOLUTELY NO WARRANTY.
 # Updates
 if a muffin or xdg-desktop-portal-xapp update is in the repo then it will be installed so you either have to download the packages from the releases again when i update them or you can hold them using this command
 
-`apt hold gir1.2-meta-muffin-0.0 libmuffin-dev libmuffin0 muffin-common muffin-dbg muffin xdg-desktop-portal-xapp-dbg xdg-desktop-portal-xapp`
+```
+apt hold gir1.2-meta-muffin-0.0 libmuffin-dev libmuffin0 muffin-common muffin-dbg muffin xdg-desktop-portal-xapp-dbg xdg-desktop-portal-xapp
+```
 
 to unhold them run
 
-`apt unhold gir1.2-meta-muffin-0.0 libmuffin-dev libmuffin0 muffin-common muffin-dbg muffin xdg-desktop-portal-xapp-dbg xdg-desktop-portal-xapp`
+```
+apt unhold gir1.2-meta-muffin-0.0 libmuffin-dev libmuffin0 muffin-common muffin-dbg muffin xdg-desktop-portal-xapp-dbg xdg-desktop-portal-xapp
+```
 
 # install
 download the latest packages.tar.xz from the [releases](https://github.com/WerIstLuka/MintScreencast/releases/latest)
