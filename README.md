@@ -1,6 +1,8 @@
 # important
 this has only been tested on my computer, i recommend setting up timeshift in case anything goes wrong
+
 if something does go wrong open an issue or if you have programming experience feel free to make a PR
+
 These packages come with ABSOLUTELY NO WARRANTY.
 
 # Updates
