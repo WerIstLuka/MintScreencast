@@ -23,6 +23,7 @@ this will install all packages
 
 # building
 use the `build.sh` script, you need `mint-dev-tools` installed
+you also need to enable source code repos, do that in the 'software sources' application
 
 # how its made
 packages are built on linux Mint Cinnamon 27 with the latest updates installed and are tested on my system before a release is made
