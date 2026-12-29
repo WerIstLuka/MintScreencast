@@ -2,13 +2,13 @@
 
 set -e
 
-if [[ -d packages ]]; then
-	rm -rf packages
+if [[ -d build ]]; then
+	rm -rf build
 fi
 
-mkdir packages
+mkdir build
 
-pushd packages > /dev/null
+pushd build > /dev/null
 	apt source muffin
 	apt source xdg-desktop-portal-xapp
 
@@ -30,3 +30,13 @@ pushd packages > /dev/null
 	popd > /dev/null
 
 popd > /dev/null
+
+if [[ -d packages ]]; then
+	rm -rf packages
+fi
+
+mkdir packages
+
+cp build/*.deb packages/
+
+tar -cvf packages.tar.xz packages/
